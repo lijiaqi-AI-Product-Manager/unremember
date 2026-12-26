@@ -16,7 +16,7 @@ import {
 import { join, resolve } from 'node:path'
 import { sha256, writeAtomic } from './fsx.js'
 import { dataHome } from './paths.js'
-import type { Plan, Platform, Target } from './types.js'
+import type { Plan, Platform, SessionRef, Target } from './types.js'
 
 import { createBackup, prepareRestore, readBackup, type BackupManifest } from './backups.js'
 export type { BackupManifest }
@@ -105,9 +105,12 @@ export class Store {
 
   loadPlan(id: string): Plan | undefined {
     try {
-      return JSON.parse(readFileSync(this.planFile(id), 'utf8')) as Plan
-    } catch {
-      return undefined
+      const plan = JSON.parse(readFileSync(this.planFile(id), 'utf8')) as Plan
+      if (plan.id !== id || plan.v !== 1) throw new Error('计划文件和标识不一致')
+      return plan
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+      throw error
     }
   }
 
@@ -121,8 +124,8 @@ export class Store {
     rmSync(this.planFile(id), { force: true })
   }
 
-  backup(planId: string, paths: string[], now = Date.now(), after?: ReadonlyMap<string, string | null>): BackupManifest {
-    return createBackup(this.backupDir(planId), planId, paths, now, encryptionPassphrase(), after)
+  backup(planId: string, paths: string[], now = Date.now(), after?: ReadonlyMap<string, string | null>, session?: SessionRef): BackupManifest {
+    return createBackup(this.backupDir(planId), planId, paths, now, encryptionPassphrase(), after, session)
   }
 
   readManifest(planId: string): BackupManifest | undefined {

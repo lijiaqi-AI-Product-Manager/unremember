@@ -3,7 +3,10 @@ import { lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { assertHash, assertRegularFile, sha256, sha256File, writeAtomic } from './fsx.js'
 
+import type { SessionRef } from './types.js'
+
 export interface BackupManifest {
+  session?: SessionRef
   v: 1
   planId: string
   createdAt: number
@@ -52,7 +55,7 @@ export function readBackup(dir: string, id: string): BackupManifest | undefined 
 }
 
 /** Reserve the ID exclusively. Readers discover backups only after the final manifest rename. */
-export function createBackup(dir: string, id: string, paths: string[], now: number, passphrase?: string, after?: Hashes): BackupManifest {
+export function createBackup(dir: string, id: string, paths: string[], now: number, passphrase?: string, after?: Hashes, session?: SessionRef): BackupManifest {
   mkdirSync(dirname(dir), { recursive: true, mode: 0o700 })
   requireDirectory(dirname(dir))
   try {
@@ -95,6 +98,7 @@ export function createBackup(dir: string, id: string, paths: string[], now: numb
       files.push(record)
     }
     const result: BackupManifest = { v: 1, planId: id, createdAt: now, files }
+    if (session) result.session = { platform: session.platform, sessionId: session.sessionId, file: session.file }
     if (salt) Object.assign(result, { encrypted: true, salt: salt.toString('base64') })
     writeAtomic(join(dir, 'manifest.json'), JSON.stringify(result, null, 1))
     return result

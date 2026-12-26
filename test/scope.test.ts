@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { afterEach, expect, it, vi } from 'vitest'
 import { Store } from '../src/store.js'
 import { buildPlan } from '../src/plan.js'
-import { applyPlan } from '../src/apply.js'
+import { planReport } from '../src/report.js'
+import { applyPlan, inspectPlan, rollbackPlan } from '../src/apply.js'
 import { ClaudeAdapter } from '../src/claude.js'
 import { DshAdapter } from '../src/dsh.js'
 import { beginScan } from '../src/scope.js'
@@ -137,4 +138,46 @@ it('detects a stale session header before processing a previous generation', asy
   const adapter = new DshAdapter(dsh)
   const { draft } = await adapter.plan(adapter.listSessions()[0]!, { text: ['token'] })
   expect(draft.blockers.some(b => b.includes('标识不匹配'))).toBe(true)
+})
+
+it('previews a count-only plan and rollback without mutating the session', async () => {
+  const { adapter, session, dir, file } = basic()
+  vi.stubEnv('UNREMEMBER_CLAUDE_LIVE_PROBE', 'off')
+  const target = { text: ['token'] }
+  const store = new Store(join(dir, 'data'))
+  const { draft } = await adapter.plan(session, target, { scope: 'span' })
+  const plan = buildPlan(store, draft, target)
+  const before = readFileSync(file)
+  const report = inspectPlan(plan, store)
+  expect(report.status).toBe('ready')
+  expect(report.total.files).toBe(3)
+  expect(report.sizes!.bytesBefore).toBeGreaterThan(0)
+  for (const raw of [dir, 'token', session.sessionId, plan.targetSha256[0]!]) expect(JSON.stringify(report)).not.toContain(raw)
+  expect(readFileSync(file)).toEqual(before)
+  expect(store.listBackups()).toEqual([])
+  applyPlan(plan, store)
+  expect(() => inspectPlan(plan, store)).toThrow(/已有备份/)
+  const preview = rollbackPlan(plan.id, store)
+  expect(preview).toMatchObject({ changes: 3, applied: false })
+  expect(readFileSync(file)).not.toEqual(before)
+  expect(rollbackPlan(plan.id, store, { yes: true }).applied).toBe(true)
+  expect(readFileSync(file)).toEqual(before)
+})
+it('tells a no-match plan apart from a blocked one', async () => {
+  const { adapter, session, dir } = basic()
+  const target = { text: ['never-seen'] }
+  const store = new Store(join(dir, 'state'))
+  const { draft } = await adapter.plan(session, target)
+  const plan = buildPlan(store, draft, target)
+  expect(planReport(plan).status).toBe('empty')
+  expect(planReport({ ...plan, blockers: ['missing'] }).status).toBe('blocked')
+})
+it('requires a second decision for legacy restoration without post-edit tracking', () => {
+  const { file, dir } = basic()
+  const store = new Store(join(dir, 'state'))
+  store.backup('legacy', [file])
+  writeFileSync(file, 'user changes')
+  expect(() => rollbackPlan('legacy', store, { yes: true })).toThrow(/allow-legacy/)
+  expect(readFileSync(file, 'utf8')).toBe('user changes')
+  expect(rollbackPlan('legacy', store, { yes: true, allowLegacy: true }).applied).toBe(true)
 })
