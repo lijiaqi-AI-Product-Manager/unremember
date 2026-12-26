@@ -9,7 +9,7 @@ import { applyPlanWithLive } from './apply-core.js'
 import { Store } from './store.js'
 import { dshHome } from './paths.js'
 import { compileMatcher, excerpt, findSpans, stringLeaves } from './text.js'
-import { semanticConfig, semanticLocate, toHits } from './semantic.js'
+import { mergeHits, semanticConfig, semanticLocate, toHits } from './semantic.js'
 import type {
   Adapter,
   FormatFingerprint,
@@ -226,6 +226,7 @@ export class DshAdapter implements Adapter {
       if (!description.trim()) throw new Error('--semantic 需要一个目标描述')
       const semantic = await semanticLocate(session, stores, description, targetTexts)
       const merged = mergeHits(hits, toHits(semantic))
+      warnings.push('语义定位是候选建议，请逐项检查，无法证明已覆盖所有转述')
       hits.length = 0
       hits.push(...merged)
     }
@@ -519,16 +520,4 @@ function redact(store: StoreRef, line: number, hit: Hit): Op {
     replacement: '（已删除）',
     reason: 'dsh 命中文本',
   }
-}
-
-function mergeHits(base: Hit[], extra: Hit[]): Hit[] {
-  const seen = new Set(base.map((h) => `${h.store.path}:${h.locator.line ?? ''}:${h.locator.pointer ?? ''}:${h.locator.start ?? ''}:${h.locator.end ?? ''}`))
-  const out = [...base]
-  for (const hit of extra) {
-    const key = `${hit.store.path}:${hit.locator.line ?? ''}:${hit.locator.pointer ?? ''}:${hit.locator.start ?? ''}:${hit.locator.end ?? ''}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    out.push(hit)
-  }
-  return out
 }
