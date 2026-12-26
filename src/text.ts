@@ -105,11 +105,21 @@ export function* stringLeaves(value: unknown, pointer = ''): Generator<{ pointer
   }
 }
 
+function tokens(pointer: string) {
+  if (!pointer.startsWith('/') || /~(?![01])/.test(pointer)) throw new Error('invalid JSON pointer')
+  return pointer.slice(1).split('/').map(unescapeToken)
+}
+
+function hasKey(value: unknown, key: string): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object'
+    && (!Array.isArray(value) || /^(0|[1-9][0-9]*)$/.test(key)) && Object.hasOwn(value, key)
+}
+
 export function getAt(root: unknown, pointer: string): unknown {
   if (pointer === '') return root
-  let cur: any = root
-  for (const token of pointer.slice(1).split('/').map(unescapeToken)) {
-    if (cur === null || typeof cur !== 'object') return undefined
+  let cur = root
+  for (const token of tokens(pointer)) {
+    if (!hasKey(cur, token)) return undefined
     cur = cur[token]
   }
   return cur
@@ -117,9 +127,9 @@ export function getAt(root: unknown, pointer: string): unknown {
 
 export function setAt(root: unknown, pointer: string, value: unknown) {
   if (pointer === '') throw new Error('cannot replace the root')
-  const tokens = pointer.slice(1).split('/').map(unescapeToken)
-  const last = tokens.pop()!
-  const parent: any = getAt(root, tokens.length ? '/' + tokens.map(escapeToken).join('/') : '')
-  if (parent === null || typeof parent !== 'object') throw new Error(`no parent for ${pointer}`)
+  const keys = tokens(pointer)
+  const last = keys.pop()!
+  const parent = getAt(root, keys.length ? '/' + keys.map(escapeToken).join('/') : '')
+  if (!hasKey(parent, last) || value === undefined) throw new Error('JSON field is missing')
   parent[last] = value
 }

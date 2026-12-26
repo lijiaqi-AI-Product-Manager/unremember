@@ -406,12 +406,13 @@ export class DshAdapter implements Adapter {
         }
       }
     }
-    // De-duplicate explicit blanks and redactions by pointer.
+    // A single field can contain multiple independent redaction ranges.
     const seen = new Set<string>()
     return out.filter((op) => {
       const key = `${op.store.path}:${'line' in op ? op.line : ''}:${op.op}:${'pointer' in op ? op.pointer : ''}`
-      if (seen.has(key)) return false
-      seen.add(key)
+      const edit = op.op === 'redact-span' ? key + ':' + op.start + ':' + op.end : key
+      if (seen.has(edit)) return false
+      seen.add(edit)
       return true
     })
   }

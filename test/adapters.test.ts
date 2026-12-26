@@ -127,14 +127,18 @@ describe('DshAdapter', () => {
     const file = join(dir, 'session.v4.jsonl')
     const entries = [
       { type: 'session', version: 4, id: 'session-span', createdAt: 1, cwd: 'C:\\fixture-work' },
-      { type: 'user/message', seq: 0, time: 1, data: { content: [{ type: 'text', text: 'prefix 青柠绿-7429 suffix' }], role: 'user' } },
+      { type: 'user/message', seq: 0, time: 1, data: { content: [{ type: 'text', text: 'prefix 青柠绿-7429 middle 青柠绿-7429 suffix' }], role: 'user' } },
     ]
     writeFileSync(file, entries.map((e) => JSON.stringify(e)).join('\n') + '\n')
     const adapter = new DshAdapter(root)
     const session = adapter.listSessions()[0]!
     const target = { text: ['青柠绿-7429'] }
     const { draft } = await adapter.plan(session, target, { scope: 'span' })
-    expect(draft.ops.some((op) => op.op === 'redact-span' && op.pointer === '/data/content/0/text')).toBe(true)
+    expect(draft.ops.filter((op) => op.op === 'redact-span' && op.pointer === '/data/content/0/text')).toHaveLength(2)
+    expect(draft.residualHits).toBe(0)
+    const store = new Store(join(root, 'data'))
+    applyPlan(buildPlan(store, draft, target), store)
+    expect(readDshLog(file)).toContain('prefix （已删除） middle （已删除） suffix')
     expect(draft.ops.some((op) => op.op === 'blank-field' && op.pointer === '/data/content/0/text')).toBe(false)
   })
 
