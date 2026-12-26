@@ -1,7 +1,7 @@
 import { readFileSync, unlinkSync } from 'node:fs'
 import { isJsonlKind, validatePlan } from './contract.js'
-import { applyToJsonl, applyToText } from './ops.js'
-import { assertHash, assertRegularFile, decodeDshLog, decodeUtf8, encodeDshLog, JsonlFile, sha256, writeAtomic } from './fsx.js'
+import { renderDocument } from './content.js'
+import { assertHash, assertRegularFile, decodeDshLog, decodeUtf8, encodeDshLog, sha256, writeAtomic } from './fsx.js'
 import { selectStores } from './scope.js'
 import { Store } from './store.js'
 import type { LiveState, Op, Plan, SessionRef, StoreRef } from './types.js'
@@ -27,15 +27,8 @@ function transform(input: Buffer, path: string, ops: Op[]): Buffer | null {
   if (ops[0]!.op === 'delete-file') return null
   const compressed = path.endsWith('.zstd') && ops[0]!.store.kind.startsWith('dsh-session')
   const raw = compressed ? decodeDshLog(input) : decodeUtf8(input)
-  if (!isJsonlKind(ops[0]!.store.kind)) {
-    const out = applyToText(raw, ops)
-    return out === null ? null : Buffer.from(out)
-  }
-  const jsonl = new JsonlFile(raw)
-  for (let i = 0; i < jsonl.length; i++) jsonl.get(i)
-  if (jsonl.torn.size) throw new Error('JSONL 含有无法解析的行')
-  applyToJsonl(jsonl, ops)
-  return encodeDshLog(jsonl.toString(), compressed)
+  const output = renderDocument(ops[0]!.store, raw, ops)
+  return output === null ? null : encodeDshLog(output, compressed)
 }
 
 function prepare(path: string, before: string, ops: Op[], cacheBytes: number): Prepared {

@@ -12,7 +12,8 @@ export function isJsonlKind(kind: string, _path?: string): boolean {
 }
 
 function validateOp(op: Op) {
-  const jsonl = isJsonlKind(op.store.kind)
+  const jsonl = isJsonlKind(op.store.kind) || op.store.kind === 'dsh-storage'
+  if (op.store.kind === 'dsh-storage') check(op.op === 'redact-span' && op.line === 0, '缓存只允许在已定位的字段内修改')
   if (op.op === 'delete-file') {
     check(op.store.kind === 'cc-memory', '只允许删除专用记忆文件')
     return

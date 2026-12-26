@@ -2,7 +2,7 @@ import { beginScan, checkSession, historyBelongs } from './scope.js'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { JsonlFile } from './fsx.js'
-import { applyToJsonl, applyToText } from './ops.js'
+import { editable, residual, structured } from './content.js'
 import { applyPlanWithLive } from './apply-core.js'
 import { Store } from './store.js'
 import { claudeConfigDir } from './paths.js'
@@ -199,12 +199,14 @@ export class ClaudeAdapter implements Adapter {
     const { stores, coverage, warnings, verify } = beginScan(session, this.stores(session), options)
     const hits: Hit[] = []
     const parseBlockers: string[] = []
+    let metadata = 0
     const explicitLines = new Set<number>()
     const transcript = JsonlFile.read(session.file)
     const entries = Array.from({ length: transcript.length }, (_, i) => transcript.get(i))
     const byUuid = new Map<string, number>()
     entries.forEach((entry, line) => {
       const uuid = asString(asObject(entry)?.uuid)
+      if (uuid && byUuid.has(uuid)) parseBlockers.push('会话存在重复消息标识')
       if (uuid) byUuid.set(uuid, line)
     })
     for (const id of target.messageIds ?? []) {
@@ -222,8 +224,7 @@ export class ClaudeAdapter implements Adapter {
     }
 
     for (const store of stores) {
-      const isJsonl = store.path.endsWith('.jsonl')
-      if (isJsonl) {
+      if (structured(store)) {
         const file = store.path === session.file ? transcript : JsonlFile.read(store.path)
         for (let line = 0; line < file.length; line++) {
           const entry = file.get(line)
@@ -232,6 +233,7 @@ export class ClaudeAdapter implements Adapter {
           if (targetTexts.length) {
             for (const leaf of stringLeaves(entry)) {
               for (const span of match(leaf.value)) {
+                if (!editable(leaf.pointer)) { metadata++; continue }
                 hits.push({
                   store,
                   locator: { line, pointer: leaf.pointer, start: span.start, end: span.end },
@@ -266,7 +268,7 @@ export class ClaudeAdapter implements Adapter {
     const fingerprint = this.fingerprint(entries, hits)
     const blockers: string[] = [...parseBlockers]
     if (!Object.keys(fingerprint.entryTypes).some((t) => t === 'user' || t === 'assistant')) blockers.push('没有识别到 user/assistant 结构，拒绝执行')
-    if (fingerprint.unknownTypes.some((type) => hits.some((h) => asString(asObject(entries[h.locator.line ?? -1])?.type) === type))) {
+    if (fingerprint.unknownTypes.some((type) => hits.some((h) => h.store.path === session.file && asString(asObject(entries[h.locator.line ?? -1])?.type) === type))) {
       blockers.push('命中落在未知条目类型上；格式可能变了，拒绝执行')
     }
 
@@ -312,9 +314,11 @@ export class ClaudeAdapter implements Adapter {
       }
     }
 
-    const residualHits = this.residual(ops, stores, targetTexts, session)
+    if (metadata) warnings.push('结构标识或元数据中有 ' + metadata + ' 处匹配，保留原值，不计入正文残留')
+    const residualHits = parseBlockers.length ? null : residual(session, stores, ops, targetTexts)
     const files = verify(ops)
-    if (residualHits > 0) blockers.push(`模拟执行后仍残留 ${residualHits} 处精确命中`)
+    if (parseBlockers.length) warnings.push('解析失败，未完成残留检验')
+    if (residualHits !== null && residualHits > 0) blockers.push(`模拟执行后仍残留 ${residualHits} 处精确命中`)
     if (session.platform !== 'claude-code') throw new Error('adapter/session platform mismatch')
 
     return {
@@ -641,40 +645,7 @@ export class ClaudeAdapter implements Adapter {
       }))
   }
 
-  private residual(ops: Op[], stores: StoreRef[], targetTexts: string[], session: SessionRef): number {
-    if (!targetTexts.length) return 0
-    const match = compileMatcher(targetTexts)
-    const byPath = new Map<string, Op[]>()
-    for (const op of ops) byPath.set(op.store.path, [...(byPath.get(op.store.path) ?? []), op])
-    let count = 0
-    for (const store of stores) {
-      const list = byPath.get(store.path)
-      let text: string | null
-      if (!list?.length) {
-        text = safeReadText(store.path) ?? null
-      } else if (list.some((o) => o.op === 'delete-file')) {
-        text = null
-      } else {
-        const raw = safeReadText(store.path)
-        if (raw === undefined) text = null
-        else if (store.path.endsWith('.jsonl')) {
-          const file = new JsonlFile(raw)
-          applyToJsonl(file, list)
-          text = file.toString()
-        } else {
-          text = applyToText(raw, list)
-        }
-      }
-      if (!text) continue
-      const scan = store.kind === 'cc-history' ? text.split(/\r?\n/).filter((line) => {
-        try {
-          return historyBelongs(JSON.parse(line), session)
-        } catch { return false }
-      }).join('\n') : text
-      count += match(scan).length
-    }
-    return count
-  }
+
 }
 
 

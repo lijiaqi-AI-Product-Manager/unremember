@@ -107,7 +107,7 @@ export interface Plan {
   /** Reasons apply must refuse, e.g. a hit inside an entry type we don't understand. */
   blockers: string[]
   /** Exact hits left after simulating the ops on the session's own files; must be 0. */
-  residualHits: number
+  residualHits: number | null
 }
 
 export type PlanDraft = Omit<Plan, 'v' | 'id' | 'createdAt' | 'targetSha256'>

@@ -4,7 +4,7 @@ import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs
 import { basename, dirname, join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { JsonlFile, encodeDshLog, readDshLog } from './fsx.js'
-import { applyToJsonl, applyToText } from './ops.js'
+import { documentFor, editable, residual, structured } from './content.js'
 import { applyPlanWithLive } from './apply-core.js'
 import { Store } from './store.js'
 import { dshHome } from './paths.js'
@@ -177,22 +177,29 @@ export class DshAdapter implements Adapter {
     const hasZstd = generationFiles.some((f) => f.endsWith('.zstd'))
     const hits: Hit[] = []
     const parseBlockers: string[] = []
+    let metadata = 0
     for (const store of stores) {
-      const isJsonl = store.path.endsWith('.jsonl') || store.path.endsWith('.jsonl.zstd')
-      if (isJsonl) {
+      if (structured(store)) {
         const raw = readDshLog(store.path)
-        const file = new JsonlFile(raw)
+        const file = documentFor(store, raw)
+        if (store.kind !== 'dsh-storage') {
+          const header = asObject(file.get(0))
+          if (header?.type !== 'session' || header.id !== session.sessionId || header.version !== 4) {
+            parseBlockers.push('dsh 会话文件的版本或会话标识不匹配')
+          }
+        }
         for (let line = 0; line < file.length; line++) {
           const event = file.get(line)
           if (!event) continue
           const seq = asObject(event)?.seq
-          if (typeof seq === 'number' && seqs.has(seq)) {
+          if (store.kind !== 'dsh-storage' && typeof seq === 'number' && seqs.has(seq)) {
             missing.delete(seq)
             hits.push({ store, locator: { line }, how: 'dependency', confidence: 1, excerpt: `[seq ${seq}]`, reason: 'explicit seq' })
           }
           if (!targetTexts.length) continue
           for (const leaf of stringLeaves(event)) {
             for (const span of match(leaf.value)) {
+              if (!editable(leaf.pointer)) { metadata++; continue }
               hits.push({
                 store,
                 locator: { line, pointer: leaf.pointer, start: span.start, end: span.end },
@@ -229,9 +236,6 @@ export class DshAdapter implements Adapter {
     const blockers: string[] = [...parseBlockers]
     if (hasPlain && hasZstd) blockers.push('同一 dsh session 同时存在 .jsonl 与 .jsonl.zstd（混合编码），拒绝执行')
     if (first.header.version !== 4) blockers.push(`dsh session header version=${String(first.header.version)}，只支持 v4`)
-    if (fingerprint.unknownTypes.some((type) => hits.some((h) => asString(asObject(first.lines.get(h.locator.line ?? -1))?.type) === type))) {
-      blockers.push('命中落在未知 dsh 事件类型上，拒绝执行')
-    }
     const ops: Op[] = []
     const byPath = new Map<string, Hit[]>()
     for (const hit of hits) byPath.set(hit.store.path, [...(byPath.get(hit.store.path) ?? []), hit])
@@ -239,14 +243,23 @@ export class DshAdapter implements Adapter {
       const storeHits = byPath.get(store.path)
       if (!storeHits?.length) continue
       if (store.kind === 'dsh-session' || store.kind === 'dsh-session-old-gen') {
+        const source = this.readFile(store.path)
+        if (storeHits.some(h => !KNOWN_DSH_TYPES.has(asString(asObject(source.lines.get(h.locator.line ?? -1))?.type) ?? ''))) {
+          blockers.push('命中落在未知 dsh 事件类型上，拒绝执行')
+          continue
+        }
         ops.push(...this.sessionOps(store, storeHits, seqs, options.scope ?? 'turn'))
+      } else if (store.kind === 'dsh-storage') {
+        for (const hit of storeHits) ops.push(redact(store, 0, hit))
       } else {
         ops.push(...this.textOps(store, storeHits))
       }
     }
-    const residualHits = this.residual(ops, stores, targetTexts)
+    if (metadata) warnings.push('结构标识或元数据中有 ' + metadata + ' 处匹配，保留原值，不计入正文残留')
+    const residualHits = parseBlockers.length ? null : residual(session, stores, ops, targetTexts)
     const files = verify(ops)
-    if (residualHits > 0) blockers.push(`模拟执行后仍残留 ${residualHits} 处精确命中`)
+    if (parseBlockers.length) warnings.push('解析失败，未完成残留检验')
+    if (residualHits !== null && residualHits > 0) blockers.push(`模拟执行后仍残留 ${residualHits} 处精确命中`)
     return {
       draft: { session, fingerprint, ops, files, coverage, warnings, blockers: [...new Set(blockers)], residualHits },
       hits,
@@ -396,7 +409,7 @@ export class DshAdapter implements Adapter {
           out.push(redact(store, line, hit))
         }
       }
-      if (seqs.has(Number(event.seq)) && !lineHits.some((h) => h.locator.pointer)) {
+      if (seqs.has(Number(event.seq))) {
         // Explicit seq without a text pointer: blank only textual message leaves, never type/seq.
         for (const leaf of stringLeaves(event)) {
           if (/(?:^|\/)(?:text|thinking)$/.test(leaf.pointer) || /^\/data\/(?:content|message\/content)$/.test(leaf.pointer)) {
@@ -412,11 +425,13 @@ export class DshAdapter implements Adapter {
         }
       }
     }
+    const blanked = new Set(out.flatMap(o => o.op === 'blank-field' ? [o.line + ':' + o.pointer] : []))
     // A single field can contain multiple independent redaction ranges.
     const seen = new Set<string>()
     return out.filter((op) => {
       const key = `${op.store.path}:${'line' in op ? op.line : ''}:${op.op}:${'pointer' in op ? op.pointer : ''}`
       const edit = op.op === 'redact-span' ? key + ':' + op.start + ':' + op.end : key
+      if (op.op === 'redact-span' && blanked.has(op.line + ':' + op.pointer)) return false
       if (seen.has(edit)) return false
       seen.add(edit)
       return true
@@ -434,31 +449,6 @@ export class DshAdapter implements Adapter {
         replacement: '（已删除）',
         reason: 'dsh 会话外副本命中',
       }))
-  }
-
-  private residual(ops: Op[], stores: StoreRef[], targetTexts: string[]): number {
-    if (!targetTexts.length) return 0
-    const match = compileMatcher(targetTexts)
-    const byPath = new Map<string, Op[]>()
-    for (const op of ops) byPath.set(op.store.path, [...(byPath.get(op.store.path) ?? []), op])
-    let n = 0
-    for (const store of stores) {
-      const list = byPath.get(store.path)
-      let text: string | undefined
-      if (!list?.length) text = store.path.endsWith('.zstd') ? readDshLog(store.path) : safeReadText(store.path)
-      else if (list.some((o) => o.op === 'delete-file')) text = undefined
-      else if (store.path.endsWith('.jsonl') || store.path.endsWith('.jsonl.zstd')) {
-        const f = new JsonlFile(readDshLog(store.path))
-        applyToJsonl(f, list)
-        text = f.toString()
-      } else {
-        const raw = safeReadText(store.path)
-        text = raw === undefined ? undefined : applyToText(raw, list) ?? undefined
-      }
-      if (!text) continue
-      n += match(text).length
-    }
-    return n
   }
 
   private win32LockState(lock: string): LiveState {

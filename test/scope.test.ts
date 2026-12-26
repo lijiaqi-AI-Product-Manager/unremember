@@ -1,7 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, expect, it, vi } from 'vitest'
+import { Store } from '../src/store.js'
+import { buildPlan } from '../src/plan.js'
+import { applyPlan } from '../src/apply.js'
 import { ClaudeAdapter } from '../src/claude.js'
 import { DshAdapter } from '../src/dsh.js'
 import { beginScan } from '../src/scope.js'
@@ -83,4 +86,55 @@ it.each([['0', '999'], ['0', 'NaN'], ['-1'], ['0.5']])('requires all explicit se
   const { dsh } = basic()
   const adapter = new DshAdapter(dsh)
   await expect(adapter.plan(adapter.listSessions()[0]!, { messageIds: ids })).rejects.toThrow(/seq/)
+})
+
+it('does not erase roles, IDs or structural metadata on a matching word', async () => {
+  const { adapter, session } = basic()
+  const { draft } = await adapter.plan(session, { text: ['user'] })
+  expect(draft.ops).toEqual([])
+  expect(draft.residualHits).toBe(0)
+  expect(draft.warnings.some(w => w.includes('元数据'))).toBe(true)
+})
+it('does not claim a verified residual count on parse failure', async () => {
+  const { adapter, session, file } = basic()
+  writeFileSync(file, readFileSync(file, 'utf8') + '{"type":')
+  const { draft } = await adapter.plan(session, { text: ['token'] })
+  expect(draft.blockers.length).toBeGreaterThan(0)
+  expect(draft.residualHits).toBeNull()
+})
+it('retains unrelated cache keys, whitespace style and session metadata', async () => {
+  const { dsh, id, dir } = basic()
+  vi.stubEnv('UNREMEMBER_DSH_LOCK_PROBE', 'off')
+  const cache = join(dsh, 'storages', 'session_projcache', 'sessions')
+  mkdirSync(cache, { recursive: true })
+  const path = join(cache, id + '.json')
+  writeFileSync(path, JSON.stringify({ id, token: 'inside token', title: 'token', other: [1, true] }, null, 2) + '\n')
+  const adapter = new DshAdapter(dsh)
+  const target = { text: ['token'] }
+  const { draft } = await adapter.plan(adapter.listSessions()[0]!, target, { scope: 'span' })
+  expect(draft.blockers).toEqual([])
+  const store = new Store(join(dir, 'state'))
+  const plan = buildPlan(store, draft, target)
+  applyPlan(plan, store)
+  const output = readFileSync(path, 'utf8')
+  expect(output).toContain('\n  "token":')
+  expect(JSON.parse(output)).toEqual({ id, token: 'inside （已删除）', title: '（已删除）', other: [1, true] })
+  store.restore(plan.id)
+  expect(JSON.parse(readFileSync(path, 'utf8')).title).toBe('token')
+})
+it('blocks edits to an older generation with a different event schema', async () => {
+  const { dsh, dshFile, id } = basic()
+  writeFileSync(join(dshFile, '..', 'session.v3.jsonl'), [
+    { type: 'session', version: 4, id }, { type: 'unknown/event', data: { text: 'token' } },
+  ].map(o => JSON.stringify(o)).join('\n'))
+  const adapter = new DshAdapter(dsh)
+  const { draft } = await adapter.plan(adapter.listSessions()[0]!, { text: ['token'] })
+  expect(draft.blockers.some(b => b.includes('未知'))).toBe(true)
+})
+it('detects a stale session header before processing a previous generation', async () => {
+  const { dsh, dshFile } = basic()
+  writeFileSync(join(dshFile, '..', 'session.v3.jsonl'), JSON.stringify({ type: 'session', version: 4, id: 'different' }))
+  const adapter = new DshAdapter(dsh)
+  const { draft } = await adapter.plan(adapter.listSessions()[0]!, { text: ['token'] })
+  expect(draft.blockers.some(b => b.includes('标识不匹配'))).toBe(true)
 })
