@@ -1,15 +1,15 @@
 {
   "name": "unremember",
-  "version": "1.0.4",
-  "description": "Make a local coding agent truly forget something: remove it from the session, its echoes and its off-session copies (memory, prompt history), then prove it with leak probes.",
+  "version": "2.0.0",
+  "description": "Preview, redact, verify and restore selected text in local Claude Code and dsh sessions. Offline by default.",
   "type": "module",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/lijiaqimun-coder/unremember.git"
+    "url": "git+https://github.com/lijiaqi-AI-Product-Manager/unremember.git"
   },
-  "homepage": "https://github.com/lijiaqimun-coder/unremember#readme",
-  "bugs": "https://github.com/lijiaqimun-coder/unremember/issues",
+  "homepage": "https://github.com/lijiaqi-AI-Product-Manager/unremember#readme",
+  "bugs": "https://github.com/lijiaqi-AI-Product-Manager/unremember/issues",
   "bin": {
     "unremember": "dist/guard.js"
   },
@@ -41,10 +41,11 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "prepack": "npm run build",
-    "test": "vitest run",
-    "coverage": "vitest run --coverage",
+    "test": "npm run build && vitest run",
+    "coverage": "npm run build && vitest run --coverage",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "prepare": "npm run build"
+    "prepare": "npm run build",
+    "smoke": "node scripts/smoke.mjs"
   },
   "keywords": [
     "claude-code",
@@ -57,9 +58,9 @@
     "transcript"
   ],
   "devDependencies": {
-    "@types/node": "^22.18.0",
-    "@vitest/coverage-v8": "^5.0.5",
+    "@types/node": "^22.20.8",
+    "@vitest/coverage-v8": "^5.1.2",
     "typescript": "^5.9.2",
-    "vitest": "^5.0.5"
+    "vitest": "^5.1.2"
   }
 }
