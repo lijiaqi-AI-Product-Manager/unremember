@@ -1,0 +1,85 @@
+import { parseArgs } from 'node:util'
+import { decodeUtf8 } from './fsx.js'
+import type { PlanOptions, Platform, Target } from './types.js'
+
+const choose = 'platform cwd'
+const plan = choose + ' text stdin message about semantic scope stores yes'
+const commands: Record<string, [number, string]> = {
+  doctor: [0, 'show-paths'],
+  sessions: [0, choose + ' show-preview show-paths'],
+  pending: [1, plan],
+  requests: [0, ''],
+  cancel: [1, 'yes'],
+  plan: [1, plan + ' no-save show-paths'],
+  plans: [0, ''],
+  inspect: [1, 'show-paths'],
+  apply: [1, 'yes show-paths'],
+  verify: [1, choose + ' canary stdin probes timeout-ms agent semantic yes stores'],
+  resume: [1, choose + ' yes semantic launch'],
+  rollback: [1, 'yes allow-legacy'],
+  backups: [0, ''],
+  'purge-plans': [-1, 'yes all'],
+  'purge-backups': [-1, 'yes all'],
+}
+
+export function parseCommand(argv: string[]) {
+  const { values, positionals } = parseArgs({
+    args: argv,
+    allowPositionals: true,
+    options: {
+      platform: { type: 'string' }, cwd: { type: 'string' },
+      text: { type: 'string', multiple: true }, message: { type: 'string', multiple: true },
+      about: { type: 'string' }, canary: { type: 'string', multiple: true },
+      probes: { type: 'string' }, 'timeout-ms': { type: 'string' },
+      scope: { type: 'string' }, stores: { type: 'string' },
+      semantic: { type: 'boolean' }, json: { type: 'boolean' }, stdin: { type: 'boolean' },
+      'show-preview': { type: 'boolean' }, 'show-paths': { type: 'boolean' },
+      'no-save': { type: 'boolean' }, 'allow-legacy': { type: 'boolean' },
+      yes: { type: 'boolean' }, agent: { type: 'boolean' }, all: { type: 'boolean' },
+      launch: { type: 'boolean' }, version: { type: 'boolean', short: 'v' },
+      help: { type: 'boolean', short: 'h' },
+    },
+  })
+  const [command = '', query = ''] = positionals
+  if (!values.version && !values.help && command) {
+    if (!Object.hasOwn(commands, command)) throw new Error('未知命令，请查看 --help')
+    const [arity, flags] = commands[command]!
+    if (arity === -1) {
+      if (positionals.length > 2 || !!query === !!values.all) throw new Error('指定一个计划 id，或用 --all 明确选择全部')
+    } else if (positionals.length !== arity + 1 || (arity && !query.trim())) throw new Error('缺少参数或有多余参数，请查看 --help')
+    const allowed = new Set(['json', ...flags.split(' ')])
+    for (const flag of Object.keys(values)) if (!allowed.has(flag)) throw new Error('此命令不接受 --' + flag)
+    if (values.json && (values['show-preview'] || values['show-paths'])) throw new Error('JSON 报告不支持显示正文或路径')
+  }
+  let platform: Platform | undefined
+  if (values.platform !== undefined) {
+    if (['cc', 'claude', 'claude-code'].includes(values.platform)) platform = 'claude-code'
+    else if (values.platform === 'dsh') platform = 'dsh'
+    else throw new Error('--platform 只能是 cc 或 dsh')
+  }
+  const scope = values.scope ?? 'turn'
+  if (scope !== 'turn' && scope !== 'span') throw new Error('--scope 只能是 turn 或 span')
+  const stores = values.stores ?? 'related'
+  if (stores !== 'session' && stores !== 'related' && stores !== 'all') throw new Error('--stores 只能是 session、related 或 all')
+  const options: PlanOptions = { scope, stores, semantic: values.semantic }
+  return { command, query, values, options, selection: { platform, cwd: values.cwd } }
+}
+
+export async function readTarget(values: ReturnType<typeof parseCommand>['values'], verify = false): Promise<Target> {
+  const text = [...((verify ? values.canary : values.text) ?? [])]
+  if (values.stdin) {
+    if (process.stdin.isTTY) throw new Error('请通过管道或重定向向 --stdin 提供目标')
+    const chunks: Buffer[] = []
+    let bytes = 0
+    for await (const chunk of process.stdin) {
+      bytes += chunk.length
+      if (bytes > 64 * 1024) throw new Error('标准输入不能超过 64 KiB')
+      chunks.push(chunk)
+    }
+    text.push(decodeUtf8(Buffer.concat(chunks)).replace(/\r?\n$/, ''))
+  }
+  if (text.some(t => !t.trim()) || values.message?.some(m => !m.trim())) throw new Error('目标文本和消息 id 不能为空')
+  if (values.about !== undefined && (!values.semantic || !values.about.trim())) throw new Error('--about 需要非空描述与 --semantic')
+  if (!text.length && !values.message?.length && !values.about) throw new Error(verify ? '需要 --canary 或 --stdin' : '需要 --stdin、--text、--message 或 --about')
+  return { text: [...new Set(text)], messageIds: values.message, about: values.about }
+}

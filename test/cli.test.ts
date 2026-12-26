@@ -1,0 +1,94 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+import { afterEach, describe, expect, it } from 'vitest'
+
+const roots: string[] = []
+const marker = 'synthetic-marker-0721'
+afterEach(() => {
+  for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
+function fixture() {
+  const root = mkdtempSync(join(tmpdir(), 'unremember-cli-'))
+  roots.push(root)
+  const state = join(root, 'state')
+  const cc = join(root, 'claude')
+  const project = join(cc, 'projects', 'test')
+  mkdirSync(project, { recursive: true })
+  const file = join(project, 'sample.jsonl')
+  const original = JSON.stringify({
+    type: 'user', uuid: 'example', sessionId: 'sample', cwd: root, message: { role: 'user', content: 'left ' + marker + ' right' },
+  }) + '\r\n'
+  writeFileSync(file, original)
+  function cli(args: string[], status = 0, input = marker + '\r\n') {
+    const r = spawnSync(process.execPath, [resolve('dist/guard.js'), ...args, '--json'], {
+      cwd: root, input, timeout: 15_000, encoding: 'utf8',
+      env: {
+        ...process.env, UNREMEMBER_USER_HOME: root, UNREMEMBER_HOME: state, CLAUDE_CONFIG_DIR: cc, DSH_HOME: join(root, 'dsh'),
+        UNREMEMBER_CLAUDE_LIVE_PROBE: 'off', CLAUDE_BIN: join(root, 'never.exe'),
+        UNREMEMBER_ENCRYPTION_KEY: '', UNREMEMBER_ENCRYPTION_KEY_FILE: '', UNREMEMBER_SEMANTIC_BASE_URL: '',
+      },
+    })
+    expect(r.status, args[0] + ': ' + r.stderr + r.stdout).toBe(status)
+    expect(r.stderr).toBe('')
+    expect(r.stdout).not.toContain(marker)
+    expect(r.stdout).not.toContain('sample.jsonl')
+    expect(r.stdout).not.toContain('left')
+    return JSON.parse(r.stdout)
+  }
+  return { cli, state, file, original }
+}
+
+describe('packaged command entry point', () => {
+  it('runs the complete private stdin preview, apply, verify and rollback path', () => {
+    const { cli, state, file, original } = fixture()
+    expect(cli(['sessions'])).toEqual([expect.objectContaining({ sessionId: 'sample' })])
+    expect(cli(['doctor']).version).toMatch(/^\d+\./)
+    const args = ['plan', 'last', '--stdin', '--scope', 'span']
+    expect(cli([...args, '--no-save'])).toMatchObject({ saved: false, hits: 1 })
+    expect(existsSync(state)).toBe(false)
+    const { id } = cli(args)
+    expect(cli(['plans'])).toEqual([id])
+    expect(cli(['inspect', id]).status).toBe('ready')
+    expect(cli(['apply', id], 1).status).toBe('ready')
+    expect(readFileSync(file, 'utf8')).toBe(original)
+    expect(cli(['apply', id, '--yes']).status).toBe('applied')
+    expect(readFileSync(file, 'utf8')).not.toContain(marker)
+    expect(cli(['verify', 'sample', '--stdin'])).toMatchObject({ verdict: 'not-found', mode: 'local' })
+    expect(cli(['backups'])).toEqual([expect.objectContaining({ id, files: 1 })])
+    expect(cli(['rollback', id], 1).applied).toBe(false)
+    expect(readFileSync(file, 'utf8')).not.toContain(marker)
+    expect(cli(['rollback', id, '--yes']).applied).toBe(true)
+    expect(readFileSync(file, 'utf8')).toBe(original)
+    expect(cli(['verify', 'sample', '--stdin'], 1)).toMatchObject({ verdict: 'found', matches: 1 })
+    expect(cli(['purge-backups', '--yes'], 1).status).toBe('error')
+    expect(cli(['purge-backups', id, '--yes']).purged).toBe(1)
+    expect(cli(['purge-plans', '--all', '--yes']).purged).toBe(1)
+    expect(cli(['plans'])).toEqual([])
+  }, 90_000)
+
+  it('shows and cancels a pending request without exposing its target', () => {
+    const { cli, file, original } = fixture()
+    expect(cli(['pending', 'sample', '--stdin', '--scope', 'span']).pending).toBe(true)
+    expect(cli(['requests'])).toHaveLength(1)
+    expect(cli(['resume', 'sample'], 1).applied).toBe(false)
+    expect(cli(['cancel', 'sample', '--yes']).canceled).toBe(true)
+    expect(cli(['requests'])).toEqual([])
+    expect(readFileSync(file, 'utf8')).toBe(original)
+  }, 45_000)
+
+  it('rejects flags on unrelated commands, malformed targets and implicit network use', () => {
+    const { cli, state, file, original } = fixture()
+    for (const args of [
+      ['sessions', '--show-preview'], ['inspect', 'id', '--yes'], ['plan', 'sample', '--scope', 'bad'],
+      ['plan', 'sample', '--stores', 'bad'], ['plan', 'sample', '--about', marker, '--semantic'],
+      ['verify', 'sample', '--agent', '--stdin'], ['verify', 'sample', '--stdin', '--probes', '1'],
+      ['apply', 'id', 'unexpected'], ['purge-plans', '--all', 'id', '--yes'], ['purge-backups', '--yes'],
+    ]) expect(cli(args, 1).status).toBe('error')
+    for (const input of ['', '   ', 'z'.repeat(65537)]) expect(cli(['plan', 'sample', '--stdin'], 1, input).status).toBe('error')
+    expect(readFileSync(file, 'utf8')).toBe(original)
+    expect(existsSync(state)).toBe(false)
+  }, 75_000)
+})
