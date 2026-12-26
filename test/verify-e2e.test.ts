@@ -33,7 +33,7 @@ describe('verify fork runner', () => {
     const victim = join(session.projectDir!, '..', 'victim-dir')
     mkdirSync(victim, { recursive: true })
     writeFileSync(join(victim, 'keep.txt'), 'keep')
-    cleanups.push(() => rmSync(victim, { recursive: true, force: true }))
+    cleanups.push(() => rmSync(victim, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }))
     process.env.CLAUDE_BIN = fakeAgent('unknown', '../../victim-dir')
     const code = await verifySession(session, ['secret-canary'], { agent: true, probes: 1, timeoutMs: 10_000 })
     expect(code).toBe(1)
@@ -49,7 +49,7 @@ describe('verify fork runner', () => {
 
 function makeSession(): SessionRef {
   const root = mkdtempSync(join(tmpdir(), 'unremember-verify-'))
-  cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+  cleanups.push(() => rmSync(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }))
   const project = join(root, 'projects', 'p')
   mkdirSync(project, { recursive: true })
   const file = join(project, 'sid.jsonl')
@@ -59,7 +59,7 @@ function makeSession(): SessionRef {
 
 function fakeAgent(answer: string, sessionId = 'fake-child', code = 0, delay = 0): string {
   const dir = mkdtempSync(join(tmpdir(), 'unremember-agent-'))
-  cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }))
   const payload = JSON.stringify({ session_id: sessionId, result: answer })
   const js = join(dir, 'agent.js')
   writeFileSync(js, `setTimeout(() => {process.stdout.write(${JSON.stringify(payload)});process.exitCode=${code}}, ${delay})\n`)

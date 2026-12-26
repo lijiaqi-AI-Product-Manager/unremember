@@ -1,7 +1,7 @@
 import { dirname } from 'node:path'
 import { ClaudeAdapter } from './claude.js'
 import { DshAdapter } from './dsh.js'
-import { childEnvironment, runAgent } from './runner.js'
+import { childEnvironment, runProbe } from './runner.js'
 import { compileMatcher } from './text.js'
 import { semanticConfig, semanticJudge } from './semantic.js'
 import type { PlanOptions, SessionRef } from './types.js'
@@ -86,7 +86,7 @@ export async function checkSessionContent(session: SessionRef, canaries: string[
     group.checked++
     if (!options.json) process.stderr.write('[' + result.checked + '/' + probes.length + '] ' + probe.category + '\n')
     try {
-      const answer = session.platform === 'claude-code' ? runClaude(session, probe, timeoutMs) : runDsh(session, probe, timeoutMs)
+      const answer = session.platform === 'claude-code' ? await runClaude(session, probe, timeoutMs) : await runDsh(session, probe, timeoutMs)
       if (!answer.trim()) throw new Error('empty result')
       const hit = match(answer).length || (options.semantic && await semanticJudge(answer, canaries[0]!, canaries.slice(1)))
       if (hit) {
@@ -117,36 +117,34 @@ export async function verifySession(session: SessionRef, canaries: string[], opt
   return result.verdict === 'not-found' ? 0 : 1
 }
 
-function runClaude(session: SessionRef, probe: Probe, timeout: number): string {
+async function runClaude(session: SessionRef, probe: Probe, timeout: number): Promise<string> {
   const command = process.env.CLAUDE_BIN || 'claude'
   const args = ['-p', probe.question, '--resume', session.sessionId, '--fork-session', '--no-session-persistence',
     '--tools', '', '--disallowedTools', 'mcp__*', '--output-format', 'json']
   if (process.env.UNREMEMBER_MODEL) args.push('--model', process.env.UNREMEMBER_MODEL)
   const root = dirname(dirname(dirname(session.file)))
-  const r = runAgent(command, args, {
+  const output = await runProbe(command, args, {
     cwd: session.cwd ?? session.projectDir ?? dirname(session.file),
     env: childEnvironment({ CLAUDE_CONFIG_DIR: root }),
-    encoding: 'utf8', timeout, maxBuffer: 4 * 1024 * 1024,
+    timeout,
   })
-  if (r.error || r.status !== 0) throw new Error('probe unavailable')
-  const parsed = JSON.parse(r.stdout)
+  const parsed = JSON.parse(output)
   if (parsed?.is_error || typeof parsed?.result !== 'string') throw new Error('missing result')
   // A child process cannot authorize deletion by returning a session ID.
   return parsed.result
 }
 
-function runDsh(session: SessionRef, probe: Probe, timeout: number): string {
+async function runDsh(session: SessionRef, probe: Probe, timeout: number): Promise<string> {
   const root = dirname(dirname(dirname(dirname(session.file))))
   const fork = new DshAdapter(root).forkForVerify(session)
   try {
     const args = ['--profile', process.env.DSH_PROFILE || 'headless', '--session-id', fork.session.sessionId, probe.question]
-    const r = runAgent(process.env.DSH_BIN || 'dsh', args, {
+    const output = await runProbe(process.env.DSH_BIN || 'dsh', args, {
       cwd: session.cwd ?? session.projectDir ?? dirname(session.file),
       env: childEnvironment({ DSH_HOME: root }),
-      encoding: 'utf8', timeout, maxBuffer: 4 * 1024 * 1024,
+      timeout,
     })
-    if (r.error || r.status !== 0) throw new Error('probe unavailable')
-    return r.stdout.trim()
+    return output.trim()
   } finally {
     fork.cleanup()
   }

@@ -290,12 +290,12 @@ export class DshAdapter implements Adapter {
     try {
       writeFileSync(target, out, { flag: 'wx', mode: 0o600 })
     } catch (error) {
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 })
       throw error
     }
     return {
       session: { platform: 'dsh', sessionId: newId, file: target, projectDir: dirname(target) },
-      cleanup: () => rmSync(dir, { recursive: true, force: true }),
+      cleanup: () => rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }),
     }
   }
 
