@@ -1,76 +1,111 @@
-﻿import { existsSync, lstatSync, readFileSync, rmSync } from 'node:fs'
+import { readFileSync, unlinkSync } from 'node:fs'
 import { isJsonlKind, validatePlan } from './contract.js'
 import { applyToJsonl, applyToText } from './ops.js'
-import { JsonlFile, encodeDshLog, readDshLog, sha256File, writeAtomic } from './fsx.js'
+import { assertHash, assertRegularFile, decodeDshLog, encodeDshLog, JsonlFile, sha256, writeAtomic } from './fsx.js'
 import { Store } from './store.js'
-import type { LiveState, Plan, SessionRef, StoreRef } from './types.js'
+import type { LiveState, Op, Plan, SessionRef, StoreRef } from './types.js'
 
 export { isJsonlKind }
 
-export function applyPlanWithLive(
-  plan: Plan,
-  store: Store,
-  liveState: (session: SessionRef) => LiveState,
-  stores: StoreRef[],
-): void {
-  const byPath = validatePlan(plan, stores)
-  const live = liveState(plan.session)
-  if (live !== 'idle') throw new Error(live === 'live' ? '会话正在运行，拒绝执行' : '无法确认会话是否在运行，按运行中处理')
+type LiveProbe = (session: SessionRef) => LiveState
+type Prepared = {
+  path: string
+  before: string
+  after: string | null
+  bytesBefore: number
+  bytesAfter: number
+  output: () => Buffer | null
+}
 
-  for (const file of plan.files) {
-    const path = file.path
-    if (existsSync(path) && lstatSync(path).isSymbolicLink()) throw new Error(`拒绝修改符号链接：${file.path}`)
-    const current = sha256File(path)
-    if (current !== file.sha256Before) throw new Error(`文件在出计划后被改过：${file.path}`)
+function assertIdle(session: SessionRef, probe: LiveProbe) {
+  const state = probe(session)
+  if (state !== 'idle') throw new Error(state === 'live' ? '会话正在运行，拒绝执行' : '无法确认会话是否在运行，按运行中处理')
+}
+
+function transform(input: Buffer, path: string, ops: Op[]): Buffer | null {
+  if (ops[0]!.op === 'delete-file') return null
+  const compressed = path.endsWith('.zstd') && ops[0]!.store.kind.startsWith('dsh-session')
+  const raw = compressed ? decodeDshLog(input) : new TextDecoder('utf8', { fatal: true, ignoreBOM: true }).decode(input)
+  if (!isJsonlKind(ops[0]!.store.kind)) {
+    const out = applyToText(raw, ops)
+    return out === null ? null : Buffer.from(out)
   }
+  const jsonl = new JsonlFile(raw)
+  for (let i = 0; i < jsonl.length; i++) jsonl.get(i)
+  if (jsonl.torn.size) throw new Error('JSONL 含有无法解析的行')
+  applyToJsonl(jsonl, ops)
+  return encodeDshLog(jsonl.toString(), compressed)
+}
 
-  const paths = [...byPath.keys()]
-  const unlock = store.lockPlan(plan.id)
-  let backedUp = false
+function prepare(path: string, before: string, ops: Op[], cacheBytes: number): Prepared {
+  const read = () => {
+    assertRegularFile(path)
+    const input = readFileSync(path)
+    if (sha256(input) !== before) throw new Error('文件在出计划后被改过，请重新生成计划')
+    return input
+  }
+  const input = read()
+  const out = transform(input, path, ops)
+  const after = out === null ? null : sha256(out)
+  if (after === before) throw new Error('文件操作没有生效，请重新生成计划')
+  const bytesAfter = out?.length ?? 0
+  // Recompute a large output on demand. Do not stage plaintext transcripts on disk.
+  const output = bytesAfter > cacheBytes ? renderLater(read, path, ops) : cached(out)
+  return { path, before, after, bytesBefore: input.length, bytesAfter, output }
+}
+
+const cached = (data: Buffer | null) => () => data
+const renderLater = (read: () => Buffer, path: string, ops: Op[]) => () => transform(read(), path, ops)
+
+/** Read-only. Validate every source and simulate all file edits before opening a backup. */
+export function preflight(plan: Plan, probe: LiveProbe, stores: StoreRef[]): Prepared[] {
+  const groups = validatePlan(plan, stores)
+  assertIdle(plan.session, probe)
+  let remaining = 32 * 1024 * 1024
+  return plan.files.map(f => {
+    const item = prepare(f.path, f.sha256Before!, groups.get(f.path)!, remaining)
+    remaining = Math.max(0, remaining - item.bytesAfter)
+    return item
+  })
+}
+
+export function applyPlanWithLive(plan: Plan, store: Store, probe: LiveProbe, stores: StoreRef[]): void {
+  const unlock = store.lockWriter(plan.id)
+  const touched = new Map<string, string | null>()
   try {
-    store.backup(plan.id, paths)
-    backedUp = true
-    for (const [path, ops] of byPath) {
-      if (ops.some((op) => op.op === 'delete-file')) {
-        rmSync(path, { force: true })
-        continue
-      }
-      const kind = ops[0]!.store.kind
-      const isDshZstd = path.endsWith('.zstd')
-      const raw = isDshZstd ? readDshLog(path) : readPlain(path)
-      if (raw === undefined) throw new Error(`文件不存在：${path}`)
-      let out: string | null
-      if (isJsonlKind(kind, path)) {
-        const jsonl = new JsonlFile(raw)
-        applyToJsonl(jsonl, ops)
-        out = jsonl.toString()
-      } else {
-        out = applyToText(raw, ops)
-      }
-      if (out === null) {
-        rmSync(path, { force: true })
-        continue
-      }
-      writeAtomic(path, isDshZstd ? encodeDshLog(out, true) : out)
+    const edits = preflight(plan, probe, stores)
+    const manifest = store.backup(plan.id, edits.map(e => e.path))
+    const copies = new Map(manifest.files.map(f => [f.path, f.sha256]))
+    for (const edit of edits) {
+      if (copies.get(edit.path) !== edit.before) throw new Error('备份内容与计划不符，未写入')
+      assertHash(edit.path, edit.before)
     }
+    assertIdle(plan.session, probe)
+    for (const edit of edits) {
+      const { path, before, after } = edit
+      const out = edit.output()
+      if ((out === null ? null : sha256(out)) !== after) throw new Error('执行结果与预演不一致')
+      if (out === null) {
+        assertHash(path, before)
+        unlinkSync(path)
+      } else {
+        writeAtomic(path, out, () => assertHash(path, before))
+      }
+      touched.set(path, after)
+    }
+    for (const [path, hash] of touched) assertHash(path, hash)
+    store.journal({ t: Date.now(), action: 'apply', planId: plan.id, files: edits.length, ops: plan.ops.length })
   } catch (error) {
-    if (!backedUp) throw error
-    try {
-      store.restore(plan.id)
-    } catch (restoreError) {
-      throw new Error(`${error instanceof Error ? error.message : String(error)}；自动恢复失败：${restoreError instanceof Error ? restoreError.message : String(restoreError)}；备份仍在 ~/.unremember/backups/${plan.id}`)
+    if (touched.size) {
+      try {
+        const result = store.restore(plan.id, touched)
+        if (result.mismatched.length || result.restored.length !== touched.size) throw new Error('恢复校验未通过')
+      } catch (restoreError) {
+        throw new AggregateError([error, restoreError], '写入中断，自动恢复未完成。请保留备份并检查计划 ' + plan.id)
+      }
     }
     throw error
   } finally {
     unlock()
-  }
-  store.journal({ t: Date.now(), action: 'apply', planId: plan.id, files: paths.length, ops: plan.ops.length })
-}
-
-function readPlain(file: string): string | undefined {
-  try {
-    return readFileSync(file, 'utf8')
-  } catch {
-    return undefined
   }
 }

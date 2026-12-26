@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
-import { sha256, sha256File, writeAtomic } from './fsx.js'
+import { assertHash, sha256, sha256File, writeAtomic } from './fsx.js'
 import { dataHome } from './paths.js'
 import type { Plan, Platform, Target } from './types.js'
 
@@ -63,9 +63,26 @@ export class Store {
       if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') throw new Error(`计划正在执行：${id}`)
       throw error
     }
-    writeFileSync(file, String(process.pid), { flag: 'a' })
-    closeSync(fd)
+    try {
+      writeFileSync(fd, String(process.pid))
+    } finally {
+      closeSync(fd)
+    }
     return () => rmSync(file, { force: true })
+  }
+
+  /** Multiple plans can edit the same shared history and project memory. */
+  lockWriter(id: string): () => void {
+    const release = this.lockPlan('workspace-writer')
+    try {
+      const unlock = this.lockPlan(id)
+      return () => {
+        try { unlock() } finally { release() }
+      }
+    } catch (error) {
+      release()
+      throw error
+    }
   }
 
   newPlanId(now = Date.now()): string {
@@ -151,12 +168,14 @@ export class Store {
   }
 
   /** Put every file back as it was; returns paths whose restored hash did not match. */
-  restore(planId: string): { restored: string[]; mismatched: string[] } {
+  restore(planId: string, touched?: ReadonlyMap<string, string | null>): { restored: string[]; mismatched: string[] } {
     const manifest = this.readManifest(planId)
     if (!manifest) throw new Error(`no backup for ${planId}`)
     const restored: string[] = []
     const mismatched: string[] = []
     for (const f of manifest.files) {
+      if (touched && !touched.has(f.path)) continue
+      if (touched) assertHash(f.path, touched.get(f.path)!)
       if (f.sha256 === null) {
         rmSync(f.path, { force: true })
       } else {

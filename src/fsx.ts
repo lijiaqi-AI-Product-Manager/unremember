@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { constants, zstdCompressSync, zstdDecompressSync } from 'node:zlib'
 
@@ -11,17 +11,29 @@ export function sha256File(file: string): string | null {
   return existsSync(file) ? sha256(readFileSync(file)) : null
 }
 
+export function assertRegularFile(file: string, missingOk = false) {
+  const stat = lstatSync(file, { throwIfNoEntry: false })
+  if (!stat && missingOk) return
+  if (!stat || !stat.isFile() || stat.nlink > 1) throw new Error('拒绝修改缺失文件、目录、符号链接或多重硬链接')
+}
+
+export function assertHash(file: string, expected: string | null) {
+  assertRegularFile(file, expected === null)
+  if (sha256File(file) !== expected) throw new Error('文件在出计划后被改过，请重新生成计划')
+}
+
 /** Write to a temp file and rename over the target so no reader sees half a file. */
-export function writeAtomic(file: string, data: string | Buffer) {
+export function writeAtomic(file: string, data: string | Buffer, check?: () => void) {
   mkdirSync(dirname(file), { recursive: true })
   const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`
   const mode = existsSync(file) ? statSync(file).mode & 0o777 : 0o600
-  writeFileSync(tmp, data, { mode })
   try {
+    writeFileSync(tmp, data, { mode, flag: 'wx', flush: true })
     try { chmodSync(tmp, mode) } catch {}
+    check?.()
     renameSync(tmp, file)
   } catch (error) {
-    rmSync(tmp, { force: true })
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') rmSync(tmp, { force: true })
     throw error
   }
 }

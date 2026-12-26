@@ -73,3 +73,80 @@ describe('plan execution contract', () => {
     expect(store.listBackups()).toEqual([])
   })
 })
+
+describe('multi-file transactions', () => {
+  it('prepares every output before backing up the first file', () => {
+    const { path, dir, allowed, plan, original, store, apply } = sample()
+    const other = { path: join(dir, 'second.jsonl'), kind: 'cc-transcript' as const }
+    writeFileSync(other.path, '{"torn":')
+    allowed.push(other)
+    plan.ops.push({ op: 'delete-entry', store: other, line: 0, reason: 'test' })
+    plan.files.push({ path: other.path, sha256Before: sha256File(other.path) })
+    expect(() => apply()).toThrow(/无法解析/)
+    expect(store.listBackups()).toEqual([])
+    expect(readFileSync(path, 'utf8')).toBe(original)
+  })
+
+  it('cancels when a previously idle session restarts during backup', () => {
+    const { apply, path, original } = sample()
+    let calls = 0
+    expect(() => apply(() => ++calls === 1 ? 'idle' : 'live')).toThrow(/运行/)
+    expect(readFileSync(path, 'utf8')).toBe(original)
+  })
+
+  it('does not overwrite a file changed between backup and commit', () => {
+    const { apply, path, store } = sample()
+    const backup = store.backup.bind(store)
+    vi.spyOn(store, 'backup').mockImplementation((...a) => {
+      const copy = backup(...a)
+      writeFileSync(path, 'a new edit')
+      return copy
+    })
+    expect(() => apply()).toThrow(/改过/)
+    expect(readFileSync(path, 'utf8')).toBe('a new edit')
+  })
+
+  it('rolls back the first write only if a subsequent target changed', () => {
+    const { apply, path, plan, original, allowed, dir } = sample()
+    const other = { path: join(dir, 'other.md'), kind: 'cc-memory' as const }
+    writeFileSync(other.path, original)
+    allowed.push(other)
+    plan.ops.push({ ...plan.ops[0]!, store: other })
+    plan.files.push({ path: other.path, sha256Before: sha256File(other.path) })
+    let calls = 0
+    expect(() => apply(() => {
+      if (++calls === 2) writeFileSync(other.path, 'new')
+      return 'idle'
+    })).toThrow(/改过/)
+    expect(readFileSync(path, 'utf8')).toBe(original)
+    expect(readFileSync(other.path, 'utf8')).toBe('new')
+  })
+
+  it('reports a failed journal write without leaving committed edits', () => {
+    const { path, original, store, apply } = sample()
+    vi.spyOn(store, 'journal').mockImplementation(() => { throw new Error('journal full') })
+    expect(() => apply()).toThrow(/journal full/)
+    expect(readFileSync(path, 'utf8')).toBe(original)
+  })
+
+  it('preserves an external edit made just before automatic recovery', () => {
+    const { path, store, apply } = sample()
+    vi.spyOn(store, 'journal').mockImplementation(() => {
+      writeFileSync(path, 'external')
+      throw new Error('disk full')
+    })
+    expect(() => apply()).toThrow(/恢复未完成/)
+    expect(readFileSync(path, 'utf8')).toBe('external')
+    expect(store.listBackups()).toHaveLength(1)
+  })
+
+  it('locks shared history across plans and releases both locks', () => {
+    const { store, apply, path } = sample()
+    const release = store.lockWriter('other-plan')
+    expect(() => apply()).toThrow(/正在执行/)
+    release()
+    apply()
+    expect(readFileSync(path, 'utf8')).toBe('\nkeep\n')
+    store.lockWriter('other-plan')()
+  })
+})
