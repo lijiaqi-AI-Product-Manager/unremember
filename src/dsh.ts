@@ -119,8 +119,8 @@ export class DshAdapter implements Adapter {
     if (process.platform === 'win32') return this.win32LockState(lock)
     try {
       statSync(lock)
-    } catch {
-      return 'idle'
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'idle' : 'unknown'
     }
     for (const command of ['lsof', 'fuser']) {
       try {
@@ -128,9 +128,10 @@ export class DshAdapter implements Adapter {
           command === 'lsof'
             ? spawnSync('lsof', ['-t', lock], { encoding: 'utf8', timeout: 5000 })
             : spawnSync('fuser', [lock], { encoding: 'utf8', timeout: 5000 })
+        if (r.error && (r.error as NodeJS.ErrnoException).code === 'ENOENT') continue
         if (r.error) return 'unknown'
         if (r.status === 0 && (r.stdout || r.stderr).trim()) return 'live'
-        if (r.status === 1) return 'idle'
+        if (r.status === 1 && !(r.stdout || r.stderr).trim()) return 'idle'
       } catch {
         return 'unknown'
       }
@@ -470,21 +471,26 @@ export class DshAdapter implements Adapter {
       'Add-Type -TypeDefinition @"',
       'using System; using System.Runtime.InteropServices;',
       'public static class DshLock {',
-      ' [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)] public static extern IntPtr OpenSemaphore(uint a, bool b, string n);',
-      ' [DllImport("kernel32.dll")] public static extern uint WaitForSingleObject(IntPtr h, uint ms);',
-      ' [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h);',
+      ' [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern IntPtr OpenSemaphore(uint access, bool inherit, string name);',
+      ' [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr handle, uint ms);',
+      ' [DllImport("kernel32.dll")] static extern bool ReleaseSemaphore(IntPtr handle, int count, IntPtr previous);',
+      ' [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);',
+      ' public static int Observe(string name) {',
+      '   IntPtr handle = OpenSemaphore(0x00100002, false, name);',
+      '   if (handle == IntPtr.Zero) return Marshal.GetLastWin32Error() == 2 ? 2 : 4;',
+      '   try {',
+      '     uint result = WaitForSingleObject(handle, 0);',
+      '     if (result == 258) return 0;',
+      '     if (result != 0) return 4;',
+      '     return ReleaseSemaphore(handle, 1, IntPtr.Zero) ? 3 : 4;',
+      '   } finally { CloseHandle(handle); }',
+      ' }',
       '}',
       '"@',
-      `$h=[DshLock]::OpenSemaphore(0x00100001,$false,'${name.replace(/'/g, "''")}')`,
-      'if($h -eq [IntPtr]::Zero){exit 2}',
-      '$r=[DshLock]::WaitForSingleObject($h,0)',
-      '[void][DshLock]::CloseHandle($h)',
-      'if($r -eq 0){exit 3}',
-      'if($r -eq 258){exit 0}',
-      'exit 4',
+      `exit [DshLock]::Observe('${name}')`,
     ].join('\n')
     try {
-      const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', timeout: 10000 })
+      const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', timeout: 10000, windowsHide: true })
       if (r.error) return 'unknown'
       if (r.status === 0) return 'live'
       if (r.status === 2 || r.status === 3) return 'idle'

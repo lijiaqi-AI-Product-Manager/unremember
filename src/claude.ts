@@ -145,7 +145,7 @@ export class ClaudeAdapter implements Adapter {
         const meta = asObject(JSON.parse(raw))
         if (!meta || asString(meta.sessionId) !== session.sessionId) continue
         const pid = typeof meta.pid === 'number' ? meta.pid : Number(meta.pid)
-        if (!Number.isInteger(pid)) return 'unknown'
+        if (!Number.isSafeInteger(pid) || pid < 1) return 'unknown'
         if (pidAlive(pid)) return 'live'
       }
       return 'idle' // no live marker found; a closed session may legitimately have none

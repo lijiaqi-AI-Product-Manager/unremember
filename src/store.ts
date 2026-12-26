@@ -59,9 +59,10 @@ export class Store {
       throw error
     }
     try {
-      writeFileSync(fd, String(process.pid))
-    } finally {
-      closeSync(fd)
+      try { writeFileSync(fd, String(process.pid)) } finally { closeSync(fd) }
+    } catch (error) {
+      rmSync(file, { force: true })
+      throw error
     }
     return () => rmSync(file, { force: true })
   }
@@ -84,7 +85,7 @@ export class Store {
     const d = new Date(now)
     const pad = (n: number) => String(n).padStart(2, '0')
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
-    return `${stamp}-${randomBytes(2).toString('hex')}`
+    return `${stamp}-${randomBytes(6).toString('hex')}`
   }
 
   private planFile(id: string) {
@@ -102,7 +103,13 @@ export class Store {
   }
 
   savePlan(plan: Plan) {
-    writeAtomic(this.planFile(plan.id), JSON.stringify(plan, null, 1))
+    const unlock = this.lockPlan(plan.id)
+    try {
+      if (existsSync(this.planFile(plan.id))) throw new Error('已有同名计划，请重新生成计划')
+      writeAtomic(this.planFile(plan.id), JSON.stringify(plan, null, 1))
+    } finally {
+      unlock()
+    }
   }
 
   loadPlan(id: string): Plan | undefined {
