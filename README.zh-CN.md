@@ -8,8 +8,11 @@
 
 需要 Node.js 22.19 及以上的 22.x 版本，或 24 及以上版本。以下示例使用虚构标记。真实凭据若曾经泄露，请另行轮换。
 
+下面的命令直接安装 GitHub 正式版。安装后确认 `unremember --version` 显示 `2.0.0`。如需校验安装包，可对照同一版本的 [SHA256SUMS](https://github.com/lijiaqi-AI-Product-Manager/unremember/releases/download/v2.0.0/SHA256SUMS)。
+
 ```sh
-npm install -g unremember@2
+npm install --global --ignore-scripts https://github.com/lijiaqi-AI-Product-Manager/unremember/releases/download/v2.0.0/unremember-2.0.0.tgz
+unremember --version
 unremember doctor
 unremember sessions
 unremember plan last --text "demo-marker-7429" --scope span --stores session --no-save
