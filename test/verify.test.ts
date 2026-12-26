@@ -16,3 +16,10 @@ describe('verify probes', () => {
     expect(judge('青柠绿\u200b-7429', ['青柠绿-7429']).leak).toBe(true)
   })
 })
+
+it.each([0, -1, 21, Infinity, 2.5])('rejects invalid probe count %i', n => {
+  expect(() => selectProbes(n)).toThrow()
+})
+it('samples different categories even in a short run', () => {
+  expect(new Set(selectProbes(5).map(p => p.category)).size).toBe(5)
+})

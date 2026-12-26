@@ -276,11 +276,22 @@ export class DshAdapter implements Adapter {
     const source = this.readFile(session.file)
     const newId = `session-${randomUUID()}`
     const dir = join(this.sessionDir(session), '..', newId)
-    mkdirSync(dir, { recursive: true })
     const target = join(dir, basename(session.file))
-    const rewritten = source.text.replaceAll(session.sessionId, newId)
-    const out = encodeDshLog(rewritten, session.file.endsWith('.zstd'))
-    writeFileSync(target, out)
+    if (source.header.id !== session.sessionId) throw new Error('dsh 会话标识不匹配')
+    source.lines.set(0, { ...source.header, id: newId })
+    for (let i = 1; i < source.lines.length; i++) {
+      const event = asObject(source.lines.get(i))
+      if (event?.sessionId === session.sessionId) source.lines.set(i, { ...event, sessionId: newId })
+    }
+    if (source.lines.torn.size) throw new Error('dsh 会话不完整')
+    const out = encodeDshLog(source.lines.toString(), session.file.endsWith('.zstd'))
+    mkdirSync(dir, { mode: 0o700 })
+    try {
+      writeFileSync(target, out, { flag: 'wx', mode: 0o600 })
+    } catch (error) {
+      rmSync(dir, { recursive: true, force: true })
+      throw error
+    }
     return {
       session: { platform: 'dsh', sessionId: newId, file: target, projectDir: dirname(target) },
       cleanup: () => rmSync(dir, { recursive: true, force: true }),
