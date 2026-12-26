@@ -1,7 +1,10 @@
 name: npm publish
-
 on:
   workflow_dispatch:
+  workflow_call:
+    secrets:
+      NPM_TOKEN:
+        required: false
 
 permissions:
   contents: read
@@ -9,19 +12,33 @@ permissions:
 
 jobs:
   publish:
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
-    env:
-      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
-          node-version: '24'
-          cache: npm
-          registry-url: 'https://registry.npmjs.org'
-      - run: npm ci
-      - run: npm test
-      - run: npm run typecheck
-      - run: npm run build
-      - if: env.NODE_AUTH_TOKEN
-        run: npm publish --provenance --access public
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Download the verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"
+          sha256sum -c SHA256SUMS
+          version="${GITHUB_REF_NAME#v}"
+          file="unremember-$version.tgz"
+          tar -xOf "$file" package/package.json > metadata.json
+          test "$(node -p "require('./metadata.json').version")" = "$version"
+          test "$(node -p "require('./metadata.json').name")" = "unremember"
+      - name: Publish the exact archive or verify an earlier publication
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          file="unremember-$version.tgz"
+          if remote=$(npm view "unremember@$version" dist.integrity 2>/dev/null); then
+            test "$remote" = "sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)"
+          else
+            npm publish "./$file" --provenance --access public --ignore-scripts
+          fi

@@ -4,8 +4,8 @@
 const parts = process.versions.node.split('.').map(Number)
 const major = parts[0] ?? 0
 const minor = parts[1] ?? 0
-if (major < 22 || (major === 22 && minor < 19)) {
-  console.error(`unremember 需要 Node.js >= 22.19（当前 ${process.versions.node}）。请升级 Node 后重试。`)
+if (major < 22 || (major === 22 && minor < 19) || major === 23) {
+  console.error(`unremember 需要 Node.js 22.19+ (22.x) 或 24+（当前 ${process.versions.node}）。请升级 Node 后重试。`)
   process.exit(1)
 }
 await import('./cli.js')
