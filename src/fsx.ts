@@ -47,22 +47,31 @@ export class JsonlFile {
   readonly raw: string[]
   readonly torn = new Set<number>()
   readonly eol: '\n' | '\r\n'
-  private readonly finalEol: boolean
+  private readonly prefix: string
+  private readonly endings: string[] = []
   private readonly parsed = new Map<number, unknown>()
   private readonly removed = new Set<number>()
   private readonly dirty = new Set<number>()
 
   constructor(text: string) {
-    const clean = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
+    this.prefix = text.charCodeAt(0) === 0xfeff ? '\uFEFF' : ''
+    const clean = text.slice(this.prefix.length)
     this.eol = clean.includes('\r\n') ? '\r\n' : '\n'
-    this.finalEol = clean.endsWith('\n')
-    const lines = clean.split(/\r?\n/)
-    if (lines.length && lines[lines.length - 1] === '') lines.pop()
-    this.raw = lines
+    this.raw = []
+    let at = 0
+    for (const match of clean.matchAll(/\r?\n/g)) {
+      this.raw.push(clean.slice(at, match.index))
+      this.endings.push(match[0])
+      at = match.index + match[0].length
+    }
+    if (at < clean.length) {
+      this.raw.push(clean.slice(at))
+      this.endings.push('')
+    }
   }
 
   static read(file: string): JsonlFile {
-    return new JsonlFile(readFileSync(file, 'utf8'))
+    return new JsonlFile(decodeUtf8(readFileSync(file)))
   }
 
   get length() {
@@ -84,12 +93,19 @@ export class JsonlFile {
     return this.parsed.get(i)
   }
 
+  private requireLine(i: number) {
+    if (!Number.isSafeInteger(i) || i < 0 || i >= this.length) throw new Error('JSONL 行号超出范围')
+  }
+
   set(i: number, value: unknown) {
+    this.requireLine(i)
+    if (value === undefined) throw new Error('无法写入空的 JSON 记录')
     this.parsed.set(i, value)
     this.dirty.add(i)
   }
 
   remove(i: number) {
+    this.requireLine(i)
     this.removed.add(i)
   }
 
@@ -101,10 +117,14 @@ export class JsonlFile {
     const out: string[] = []
     for (let i = 0; i < this.raw.length; i++) {
       if (this.removed.has(i)) continue
-      out.push(this.dirty.has(i) ? JSON.stringify(this.parsed.get(i)) : this.raw[i]!)
+      out.push(this.dirty.has(i) ? JSON.stringify(this.parsed.get(i)) : this.raw[i]!, this.endings[i]!)
     }
-    return out.length ? out.join(this.eol) + (this.finalEol ? this.eol : '') : ''
+    return this.prefix + out.join('')
   }
+}
+
+export function decodeUtf8(input: Buffer) {
+  return new TextDecoder('utf8', { fatal: true, ignoreBOM: true }).decode(input)
 }
 
 export function isZstd(file: string): boolean {
@@ -113,27 +133,33 @@ export function isZstd(file: string): boolean {
 
 export function readDshLog(file: string): string {
   const buf = readFileSync(file)
-  return isZstd(file) ? decodeDshLog(buf) : buf.toString('utf8')
+  return isZstd(file) ? decodeDshLog(buf) : decodeUtf8(buf)
 }
 
 /** Decode every concatenated Zstandard frame. Node's sync decoder stops at the first frame on some platforms. */
-export function decodeDshLog(buf: Buffer): string {
+export function decodeDshLog(buf: Buffer, maxBytes = 256 * 1024 * 1024): string {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new Error('invalid Zstandard size limit')
+  let remaining = maxBytes
   const chunks: Buffer[] = []
   let offset = 0
   while (offset < buf.length) {
     if (buf.length - offset >= 4 && buf.readUInt32LE(offset) === 0xfd2fb528) {
       const length = zstdFrameLength(buf, offset)
-      chunks.push(zstdDecompressSync(buf.subarray(offset, offset + length)))
+      const decoded = zstdDecompressSync(buf.subarray(offset, offset + length), { maxOutputLength: Math.max(1, remaining) })
+      remaining -= decoded.length
+      if (remaining < 0) throw new Error('Zstandard session log exceeds size limit')
+      chunks.push(decoded)
       offset += length
     } else if (buf.length - offset >= 8 && (buf.readUInt32LE(offset) & 0xfffffff0) === 0x184d2a50) {
       const size = buf.readUInt32LE(offset + 4)
+      if (size > buf.length - offset - 8) throw new Error('corrupt Zstandard session log: truncated skippable frame')
       offset += 8 + size
     } else {
       throw new Error('corrupt Zstandard session log: unknown frame')
     }
   }
   if (!chunks.length) throw new Error('empty Zstandard session log')
-  return Buffer.concat(chunks).toString('utf8')
+  return decodeUtf8(Buffer.concat(chunks))
 }
 
 function zstdFrameLength(buf: Buffer, offset: number): number {
@@ -173,11 +199,12 @@ function zstdFrameLength(buf: Buffer, offset: number): number {
  */
 export function encodeDshLog(text: string, compressed: boolean): Buffer {
   if (!compressed) return Buffer.from(text, 'utf8')
-  const lines = text.split(/\r?\n/).filter((line) => line !== '')
-  const header = lines.shift()
-  if (header === undefined) throw new Error('dsh log has no header line')
+  const newline = text.indexOf('\n')
+  const header = newline < 0 ? text : text.slice(0, newline + 1)
+  if (!header.trim()) throw new Error('dsh log has no header line')
   const params = { [constants.ZSTD_c_checksumFlag]: 1 }
-  const frames = [zstdCompressSync(Buffer.from(header + '\n', 'utf8'), { params })]
-  if (lines.length) frames.push(zstdCompressSync(Buffer.from(lines.join('\n') + '\n', 'utf8'), { params }))
+  const compress = (data: string) => zstdCompressSync(Buffer.from(data, 'utf8'), { params })
+  const frames = [compress(header)]
+  if (newline >= 0 && newline + 1 < text.length) frames.push(compress(text.slice(newline + 1)))
   return Buffer.concat(frames)
 }

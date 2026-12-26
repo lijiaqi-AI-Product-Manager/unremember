@@ -1,7 +1,7 @@
 import { readFileSync, unlinkSync } from 'node:fs'
 import { isJsonlKind, validatePlan } from './contract.js'
 import { applyToJsonl, applyToText } from './ops.js'
-import { assertHash, assertRegularFile, decodeDshLog, encodeDshLog, JsonlFile, sha256, writeAtomic } from './fsx.js'
+import { assertHash, assertRegularFile, decodeDshLog, decodeUtf8, encodeDshLog, JsonlFile, sha256, writeAtomic } from './fsx.js'
 import { Store } from './store.js'
 import type { LiveState, Op, Plan, SessionRef, StoreRef } from './types.js'
 
@@ -25,7 +25,7 @@ function assertIdle(session: SessionRef, probe: LiveProbe) {
 function transform(input: Buffer, path: string, ops: Op[]): Buffer | null {
   if (ops[0]!.op === 'delete-file') return null
   const compressed = path.endsWith('.zstd') && ops[0]!.store.kind.startsWith('dsh-session')
-  const raw = compressed ? decodeDshLog(input) : new TextDecoder('utf8', { fatal: true, ignoreBOM: true }).decode(input)
+  const raw = compressed ? decodeDshLog(input) : decodeUtf8(input)
   if (!isJsonlKind(ops[0]!.store.kind)) {
     const out = applyToText(raw, ops)
     return out === null ? null : Buffer.from(out)
