@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -180,4 +180,14 @@ it('requires a second decision for legacy restoration without post-edit tracking
   expect(() => rollbackPlan('legacy', store, { yes: true })).toThrow(/allow-legacy/)
   expect(readFileSync(file, 'utf8')).toBe('user changes')
   expect(rollbackPlan('legacy', store, { yes: true, allowLegacy: true }).applied).toBe(true)
+})
+
+it('recognizes equivalent working directory aliases without changing the selected files', () => {
+  const { dir, file, dshFile } = basic()
+  const parent = mkdtempSync(join(tmpdir(), 'unremember-aliased-dir-'))
+  roots.unshift(parent)
+  const cwd = join(parent, 'alias')
+  symlinkSync(dir, cwd, process.platform === 'win32' ? 'junction' : 'dir')
+  expect(findSession('last', { cwd, platform: 'claude-code' }).session.file).toBe(file)
+  expect(findSession('last', { cwd, platform: 'dsh' }).session.file).toBe(dshFile)
 })

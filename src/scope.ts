@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs'
 import { basename, dirname, isAbsolute, resolve } from 'node:path'
 import { assertRegularFile, sha256File } from './fsx.js'
 import type { Plan, PlanOptions, SessionRef, StoreRef } from './types.js'
@@ -12,12 +13,23 @@ export function checkSession(session: SessionRef) {
   assertRegularFile(session.file)
 }
 
+// On macOS a working directory may be reported as /private/var while a log records /var.
+export function sameDirectory(left: string | undefined, right: string | undefined) {
+  if (!left || !right) return false
+  if (resolve(left) === resolve(right)) return true
+  try {
+    return realpathSync.native(left) === realpathSync.native(right)
+  } catch {
+    return false
+  }
+}
+
 export function historyBelongs(entry: unknown, session: SessionRef): boolean {
   const obj = asObject(entry)
   const id = asString(obj?.sessionId)
   if (id !== undefined) return id === session.sessionId
   const cwd = asString(obj?.project) ?? asString(obj?.cwd)
-  return !!cwd && !!session.cwd && resolve(cwd) === resolve(session.cwd)
+  return sameDirectory(cwd, session.cwd)
 }
 
 export function selectStores(session: SessionRef, all: StoreRef[], mode: PlanOptions['stores'] = 'related') {

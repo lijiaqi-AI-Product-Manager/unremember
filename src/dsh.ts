@@ -1,4 +1,4 @@
-import { beginScan, checkSession } from './scope.js'
+import { beginScan, sameDirectory, checkSession } from './scope.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -84,7 +84,7 @@ export class DshAdapter implements Adapter {
     for (const file of this.files()) {
       const info = this.info(file)
       if (!info) continue
-      if (options.cwd && resolve(options.cwd) !== resolve(info.cwd ?? info.projectDir ?? '')) continue
+      if (options.cwd && !sameDirectory(options.cwd, info.cwd ?? info.projectDir)) continue
       out.push(info)
     }
     out.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
@@ -95,7 +95,7 @@ export class DshAdapter implements Adapter {
     const sessions = this.listSessions(options)
     if (query === 'last') {
       const cwd = options.cwd ? resolve(options.cwd) : resolve(process.cwd())
-      return sessions.find((s) => (s.cwd ?? s.projectDir) && resolve((s.cwd ?? s.projectDir)!) === cwd)
+      return sessions.find((s) => sameDirectory(s.cwd ?? s.projectDir, cwd))
     }
     const absolute = resolve(query)
     try {

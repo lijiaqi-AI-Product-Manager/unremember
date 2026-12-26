@@ -1,4 +1,4 @@
-import { beginScan, checkSession, historyBelongs } from './scope.js'
+import { beginScan, sameDirectory, checkSession, historyBelongs } from './scope.js'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { JsonlFile } from './fsx.js'
@@ -102,7 +102,7 @@ export class ClaudeAdapter implements Adapter {
       if (relative.includes(`${'subagents'}${'/'}`) || relative.includes(`${'subagents'}${'\\'}`)) continue
       const info = this.sessionInfo(file)
       if (!info) continue
-      if (options.cwd && resolve(options.cwd) !== resolve(info.cwd ?? info.projectDir ?? '')) continue
+      if (options.cwd && !sameDirectory(options.cwd, info.cwd ?? info.projectDir)) continue
       out.push(info)
     }
     out.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
@@ -113,7 +113,7 @@ export class ClaudeAdapter implements Adapter {
     const sessions = this.listSessions(options)
     if (query === 'last') {
       const cwd = options.cwd ? resolve(options.cwd) : resolve(process.cwd())
-      return sessions.find((s) => (s.cwd ?? s.projectDir) && resolve((s.cwd ?? s.projectDir)!) === cwd)
+      return sessions.find((s) => sameDirectory(s.cwd ?? s.projectDir, cwd))
     }
     const absolute = resolve(query)
     if (absolute.endsWith('.jsonl')) {
