@@ -6,7 +6,7 @@ import { applyPlanWithLive } from './apply-core.js'
 import { Store } from './store.js'
 import { claudeConfigDir } from './paths.js'
 import { pidAlive } from './proc.js'
-import { excerpt, findSpans, getAt, stringLeaves } from './text.js'
+import { compileMatcher, excerpt, findSpans, getAt, stringLeaves } from './text.js'
 import { semanticConfig, semanticLocate, toHits } from './semantic.js'
 import type {
   Adapter,
@@ -184,7 +184,9 @@ export class ClaudeAdapter implements Adapter {
     if (target.about && !target.text?.length && !target.messageIds?.length && !options.semantic) {
       throw new Error('--about 需要同时传 --semantic')
     }
-    const targetTexts = [...(target.text ?? [])].filter((s) => s.length > 0)
+    const targetTexts = [...new Set(target.text ?? [])]
+    if (targetTexts.some(t => !t.trim() || !findSpans(t, [t]).length)) throw new Error('目标文本不能为空或只含不可见字符')
+    const match = compileMatcher(targetTexts)
     if (!targetTexts.length && !target.messageIds?.length && !(options.semantic && target.about)) throw new Error('没有目标文本、message id 或 --about --semantic')
     const maxBytes = Number(process.env.UNREMEMBER_MAX_SESSION_BYTES ?? 48 * 1024 * 1024)
     if (Number.isFinite(maxBytes) && maxBytes > 0 && statSync(session.file).size > maxBytes) {
@@ -233,7 +235,7 @@ export class ClaudeAdapter implements Adapter {
           }
           if (targetTexts.length) {
             for (const leaf of stringLeaves(entry)) {
-              for (const span of findSpans(leaf.value, targetTexts)) {
+              for (const span of match(leaf.value)) {
                 hits.push({
                   store,
                   locator: { line, pointer: leaf.pointer, start: span.start, end: span.end },
@@ -249,7 +251,7 @@ export class ClaudeAdapter implements Adapter {
       } else {
         const text = safeReadText(store.path)
         if (text === undefined) continue
-        for (const span of findSpans(text, targetTexts)) {
+        for (const span of match(text)) {
           hits.push({ store, locator: { start: span.start, end: span.end }, how: 'exact', confidence: 1, excerpt: excerpt(text, span) })
         }
       }
@@ -612,7 +614,6 @@ export class ClaudeAdapter implements Adapter {
 
   private memoryOps(store: StoreRef, hits: Hit[], targetTexts: string[]): Op[] {
     const text = safeReadText(store.path) ?? ''
-    const spans = findSpans(text, targetTexts)
     const heading = text.split(/\r?\n/).find((line) => /^#{1,3}\s/.test(line)) ?? ''
     const dedicated = store.kind === 'cc-memory' && (findSpans(basename(store.path), targetTexts).length > 0 || findSpans(heading, targetTexts).length > 0)
     if (dedicated) return [{ op: 'delete-file', store, reason: '专门记录目标的 memory 文件' }]
@@ -653,6 +654,7 @@ export class ClaudeAdapter implements Adapter {
 
   private residual(ops: Op[], stores: StoreRef[], targetTexts: string[], session: SessionRef): number {
     if (!targetTexts.length) return 0
+    const match = compileMatcher(targetTexts)
     const byPath = new Map<string, Op[]>()
     for (const op of ops) byPath.set(op.store.path, [...(byPath.get(op.store.path) ?? []), op])
     let count = 0
@@ -685,7 +687,7 @@ export class ClaudeAdapter implements Adapter {
           return !session.cwd || resolve(project) === resolve(session.cwd)
         } catch { return false }
       }).join('\n') : text
-      for (const needle of targetTexts) count += findSpans(scan, [needle]).length
+      count += match(scan).length
     }
     return count
   }

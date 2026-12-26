@@ -7,7 +7,7 @@ import { applyToJsonl, applyToText } from './ops.js'
 import { applyPlanWithLive } from './apply-core.js'
 import { Store } from './store.js'
 import { dshHome } from './paths.js'
-import { excerpt, findSpans, stringLeaves } from './text.js'
+import { compileMatcher, excerpt, findSpans, stringLeaves } from './text.js'
 import { semanticConfig, semanticLocate, toHits } from './semantic.js'
 import type {
   Adapter,
@@ -159,7 +159,9 @@ export class DshAdapter implements Adapter {
     if (target.about && !target.text?.length && !target.messageIds?.length && !options.semantic) {
       throw new Error('--about 需要同时传 --semantic')
     }
-    const targetTexts = [...(target.text ?? [])].filter((s) => s.length > 0)
+    const targetTexts = [...new Set(target.text ?? [])]
+    if (targetTexts.some(t => !t.trim() || !findSpans(t, [t]).length)) throw new Error('目标文本不能为空或只含不可见字符')
+    const match = compileMatcher(targetTexts)
     const seqs = new Set((target.messageIds ?? []).map((s) => Number(s)).filter((n) => Number.isInteger(n)))
     if (!targetTexts.length && !seqs.size && !(options.semantic && target.about)) throw new Error('没有目标文本、seq 或 --about --semantic')
     const stores = this.stores(session)
@@ -182,7 +184,7 @@ export class DshAdapter implements Adapter {
           }
           if (!targetTexts.length) continue
           for (const leaf of stringLeaves(event)) {
-            for (const span of findSpans(leaf.value, targetTexts)) {
+            for (const span of match(leaf.value)) {
               hits.push({
                 store,
                 locator: { line, pointer: leaf.pointer, start: span.start, end: span.end },
@@ -197,7 +199,7 @@ export class DshAdapter implements Adapter {
       } else {
         const text = safeReadText(store.path)
         if (text === undefined) continue
-        for (const span of findSpans(text, targetTexts)) {
+        for (const span of match(text)) {
           hits.push({ store, locator: { start: span.start, end: span.end }, how: 'exact', confidence: 1, excerpt: excerpt(text, span) })
         }
       }
@@ -432,6 +434,7 @@ export class DshAdapter implements Adapter {
 
   private residual(ops: Op[], stores: StoreRef[], targetTexts: string[]): number {
     if (!targetTexts.length) return 0
+    const match = compileMatcher(targetTexts)
     const byPath = new Map<string, Op[]>()
     for (const op of ops) byPath.set(op.store.path, [...(byPath.get(op.store.path) ?? []), op])
     let n = 0
@@ -449,7 +452,7 @@ export class DshAdapter implements Adapter {
         text = raw === undefined ? undefined : applyToText(raw, list) ?? undefined
       }
       if (!text) continue
-      for (const needle of targetTexts) n += findSpans(text, [needle]).length
+      n += match(text).length
     }
     return n
   }
