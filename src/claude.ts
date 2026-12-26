@@ -339,7 +339,7 @@ export class ClaudeAdapter implements Adapter {
   }
 
   apply(plan: Plan): void {
-    applyPlanWithLive(plan, new Store(), (session) => this.liveState(session), this.stores(plan.session).map((s) => s.path))
+    applyPlanWithLive(plan, new Store(), (session) => this.liveState(session), this.stores(plan.session))
   }
 
   private sessionInfo(file: string): SessionInfo | undefined {
