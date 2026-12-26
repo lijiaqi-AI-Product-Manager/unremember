@@ -44,3 +44,44 @@ describe('encodeDshLog', () => {
     expect(encodeDshLog(text, false).toString('utf8')).toBe(text)
   })
 })
+
+describe('lossless input formats', () => {
+  it('keeps BOM, mixed line breaks, blank lines and no final newline', () => {
+    const input = '\uFEFF{"x":"old"}\n  \r\n{"k":true}\r\n{"a":1}'
+    const f = new JsonlFile(input)
+    expect(f.toString()).toBe(input)
+    f.set(0, { x: 'new' })
+    f.remove(2)
+    expect(f.toString()).toBe('\uFEFF{"x":"new"}\n  \r\n{"a":1}')
+  })
+
+  it('keeps the separator on the preceding line when dropping the last record', () => {
+    const f = new JsonlFile('{}\r\n{}')
+    f.remove(1)
+    expect(f.toString()).toBe('{}\r\n')
+  })
+
+  it.each([-1, 1, 1.5])('rejects writes to nonexistent line %i', line => {
+    const f = new JsonlFile('{}\n')
+    expect(() => f.remove(line)).toThrow()
+    expect(() => f.set(line, {})).toThrow()
+    expect(f.toString()).toBe('{}\n')
+  })
+
+  it.each(['{}\r\n{}\n\n{}', '{}\n', '{}', '{}\r\n \n', '{"x":"测试"}\n{}\r\n'])('round-trips compressed boundaries in %j', input => {
+    expect(decodeDshLog(encodeDshLog(input, true))).toBe(input)
+  })
+
+  it('enforces a combined limit over concatenated frames', () => {
+    const encoded = encodeDshLog('{}\n{}\n', true)
+    expect(decodeDshLog(encoded, 6)).toBe('{}\n{}\n')
+    expect(() => decodeDshLog(encoded, 5)).toThrow()
+  })
+
+  it('rejects a truncated skip frame following a valid payload', () => {
+    const log = encodeDshLog('{}\n', true)
+    const skip = Buffer.from([0x50, 0x2a, 0x4d, 0x18, 0x02, 0, 0, 0, 1])
+    expect(() => decodeDshLog(Buffer.concat([log, skip]))).toThrow(/truncated/)
+    expect(decodeDshLog(Buffer.concat([log, skip, Buffer.from([0])]))).toBe('{}\n')
+  })
+})

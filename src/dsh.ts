@@ -1,14 +1,15 @@
+import { beginScan, sameDirectory, checkSession } from './scope.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { JsonlFile, encodeDshLog, readDshLog, sha256File } from './fsx.js'
-import { applyToJsonl, applyToText } from './ops.js'
+import { JsonlFile, encodeDshLog, readDshLog } from './fsx.js'
+import { documentFor, editable, residual, structured } from './content.js'
 import { applyPlanWithLive } from './apply-core.js'
 import { Store } from './store.js'
 import { dshHome } from './paths.js'
-import { excerpt, findSpans, stringLeaves } from './text.js'
-import { semanticConfig, semanticLocate, toHits } from './semantic.js'
+import { compileMatcher, excerpt, findSpans, stringLeaves } from './text.js'
+import { mergeHits, semanticConfig, semanticLocate, toHits } from './semantic.js'
 import type {
   Adapter,
   FormatFingerprint,
@@ -83,7 +84,7 @@ export class DshAdapter implements Adapter {
     for (const file of this.files()) {
       const info = this.info(file)
       if (!info) continue
-      if (options.cwd && resolve(options.cwd) !== resolve(info.cwd ?? info.projectDir ?? '')) continue
+      if (options.cwd && !sameDirectory(options.cwd, info.cwd ?? info.projectDir)) continue
       out.push(info)
     }
     out.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
@@ -94,7 +95,7 @@ export class DshAdapter implements Adapter {
     const sessions = this.listSessions(options)
     if (query === 'last') {
       const cwd = options.cwd ? resolve(options.cwd) : resolve(process.cwd())
-      return sessions.find((s) => (s.cwd ?? s.projectDir) && resolve((s.cwd ?? s.projectDir)!) === cwd) ?? sessions[0]
+      return sessions.find((s) => sameDirectory(s.cwd ?? s.projectDir, cwd))
     }
     const absolute = resolve(query)
     try {
@@ -103,8 +104,9 @@ export class DshAdapter implements Adapter {
         if (info) return info
       }
     } catch {}
-    const exact = sessions.find((s) => s.sessionId === query)
-    if (exact) return exact
+    const exact = sessions.filter(s => s.sessionId === query)
+    if (exact.length > 1) throw new Error('会话 id 不唯一，请指定路径')
+    if (exact.length === 1) return exact[0]
     const prefixed = sessions.filter((s) => s.sessionId.startsWith(query))
     if (prefixed.length === 1) return prefixed[0]
     if (prefixed.length > 1) throw new Error(`会话 id 前缀 "${query}" 不唯一`)
@@ -117,8 +119,8 @@ export class DshAdapter implements Adapter {
     if (process.platform === 'win32') return this.win32LockState(lock)
     try {
       statSync(lock)
-    } catch {
-      return 'idle'
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'idle' : 'unknown'
     }
     for (const command of ['lsof', 'fuser']) {
       try {
@@ -126,9 +128,10 @@ export class DshAdapter implements Adapter {
           command === 'lsof'
             ? spawnSync('lsof', ['-t', lock], { encoding: 'utf8', timeout: 5000 })
             : spawnSync('fuser', [lock], { encoding: 'utf8', timeout: 5000 })
+        if (r.error && (r.error as NodeJS.ErrnoException).code === 'ENOENT') continue
         if (r.error) return 'unknown'
         if (r.status === 0 && (r.stdout || r.stderr).trim()) return 'live'
-        if (r.status === 1) return 'idle'
+        if (r.status === 1 && !(r.stdout || r.stderr).trim()) return 'idle'
       } catch {
         return 'unknown'
       }
@@ -137,6 +140,7 @@ export class DshAdapter implements Adapter {
   }
 
   stores(session: SessionRef): StoreRef[] {
+    checkSession(session)
     const out: StoreRef[] = [{ kind: 'dsh-session', path: session.file }]
     for (const file of this.filesInDir(this.sessionDir(session))) {
       if (file !== session.file) out.push({ kind: 'dsh-session-old-gen', path: file })
@@ -159,30 +163,44 @@ export class DshAdapter implements Adapter {
     if (target.about && !target.text?.length && !target.messageIds?.length && !options.semantic) {
       throw new Error('--about 需要同时传 --semantic')
     }
-    const targetTexts = [...(target.text ?? [])].filter((s) => s.length > 0)
-    const seqs = new Set((target.messageIds ?? []).map((s) => Number(s)).filter((n) => Number.isInteger(n)))
+    const targetTexts = [...new Set(target.text ?? [])]
+    if (targetTexts.some(t => !t.trim() || !findSpans(t, [t]).length)) throw new Error('目标文本不能为空或只含不可见字符')
+    const match = compileMatcher(targetTexts)
+    const seqs = new Set((target.messageIds ?? []).map(s => {
+      if (!/^(0|[1-9]\d*)$/.test(s) || !Number.isSafeInteger(Number(s))) throw new Error('seq 必须是非负安全整数')
+      return Number(s)
+    }))
+    const missing = new Set(seqs)
     if (!targetTexts.length && !seqs.size && !(options.semantic && target.about)) throw new Error('没有目标文本、seq 或 --about --semantic')
-    const stores = this.stores(session)
+    const { stores, coverage, warnings, verify } = beginScan(session, this.stores(session), options)
     const generationFiles = this.filesInDir(this.sessionDir(session))
     const hasPlain = generationFiles.some((f) => f.endsWith('.jsonl'))
     const hasZstd = generationFiles.some((f) => f.endsWith('.zstd'))
     const hits: Hit[] = []
     const parseBlockers: string[] = []
+    let metadata = 0
     for (const store of stores) {
-      const isJsonl = store.path.endsWith('.jsonl') || store.path.endsWith('.jsonl.zstd')
-      if (isJsonl) {
+      if (structured(store)) {
         const raw = readDshLog(store.path)
-        const file = new JsonlFile(raw)
+        const file = documentFor(store, raw)
+        if (store.kind !== 'dsh-storage') {
+          const header = asObject(file.get(0))
+          if (header?.type !== 'session' || header.id !== session.sessionId || header.version !== 4) {
+            parseBlockers.push('dsh 会话文件的版本或会话标识不匹配')
+          }
+        }
         for (let line = 0; line < file.length; line++) {
           const event = file.get(line)
           if (!event) continue
           const seq = asObject(event)?.seq
-          if (typeof seq === 'number' && seqs.has(seq)) {
+          if (store.kind !== 'dsh-storage' && typeof seq === 'number' && seqs.has(seq)) {
+            missing.delete(seq)
             hits.push({ store, locator: { line }, how: 'dependency', confidence: 1, excerpt: `[seq ${seq}]`, reason: 'explicit seq' })
           }
           if (!targetTexts.length) continue
           for (const leaf of stringLeaves(event)) {
-            for (const span of findSpans(leaf.value, targetTexts)) {
+            for (const span of match(leaf.value)) {
+              if (!editable(leaf.pointer)) { metadata++; continue }
               hits.push({
                 store,
                 locator: { line, pointer: leaf.pointer, start: span.start, end: span.end },
@@ -197,7 +215,7 @@ export class DshAdapter implements Adapter {
       } else {
         const text = safeReadText(store.path)
         if (text === undefined) continue
-        for (const span of findSpans(text, targetTexts)) {
+        for (const span of match(text)) {
           hits.push({ store, locator: { start: span.start, end: span.end }, how: 'exact', confidence: 1, excerpt: excerpt(text, span) })
         }
       }
@@ -209,19 +227,17 @@ export class DshAdapter implements Adapter {
       if (!description.trim()) throw new Error('--semantic 需要一个目标描述')
       const semantic = await semanticLocate(session, stores, description, targetTexts)
       const merged = mergeHits(hits, toHits(semantic))
+      warnings.push('语义定位是候选建议，请逐项检查，无法证明已覆盖所有转述')
       hits.length = 0
       hits.push(...merged)
     }
 
     const first = this.readFile(session.file)
-    if (seqs.size && !hits.some((h) => h.reason === 'explicit seq')) throw new Error('在会话里找不到指定的 seq')
+    if (missing.size) throw new Error('在会话里找不到指定的 seq')
     const fingerprint = this.fingerprint(first, hits)
     const blockers: string[] = [...parseBlockers]
     if (hasPlain && hasZstd) blockers.push('同一 dsh session 同时存在 .jsonl 与 .jsonl.zstd（混合编码），拒绝执行')
     if (first.header.version !== 4) blockers.push(`dsh session header version=${String(first.header.version)}，只支持 v4`)
-    if (fingerprint.unknownTypes.some((type) => hits.some((h) => asString(asObject(first.lines.get(h.locator.line ?? -1))?.type) === type))) {
-      blockers.push('命中落在未知 dsh 事件类型上，拒绝执行')
-    }
     const ops: Op[] = []
     const byPath = new Map<string, Hit[]>()
     for (const hit of hits) byPath.set(hit.store.path, [...(byPath.get(hit.store.path) ?? []), hit])
@@ -229,26 +245,31 @@ export class DshAdapter implements Adapter {
       const storeHits = byPath.get(store.path)
       if (!storeHits?.length) continue
       if (store.kind === 'dsh-session' || store.kind === 'dsh-session-old-gen') {
+        const source = this.readFile(store.path)
+        if (storeHits.some(h => !KNOWN_DSH_TYPES.has(asString(asObject(source.lines.get(h.locator.line ?? -1))?.type) ?? ''))) {
+          blockers.push('命中落在未知 dsh 事件类型上，拒绝执行')
+          continue
+        }
         ops.push(...this.sessionOps(store, storeHits, seqs, options.scope ?? 'turn'))
+      } else if (store.kind === 'dsh-storage') {
+        for (const hit of storeHits) ops.push(redact(store, 0, hit))
       } else {
         ops.push(...this.textOps(store, storeHits))
       }
     }
-    const touched = [...new Set(ops.filter((o) => o.op !== 'delete-file').map((o) => o.store.path))]
-    const deleted = [...new Set(ops.filter((o) => o.op === 'delete-file').map((o) => o.store.path))]
-    const files = [...touched, ...deleted]
-      .map((path) => ({ path, sha256Before: sha256File(path) }))
-      .filter((f, i, a) => a.findIndex((x) => x.path === f.path) === i)
-    const residualHits = this.residual(ops, stores, targetTexts)
-    if (residualHits > 0) blockers.push(`模拟执行后仍残留 ${residualHits} 处精确命中`)
+    if (metadata) warnings.push('结构标识或元数据中有 ' + metadata + ' 处匹配，保留原值，不计入正文残留')
+    const residualHits = parseBlockers.length ? null : residual(session, stores, ops, targetTexts)
+    const files = verify(ops)
+    if (parseBlockers.length) warnings.push('解析失败，未完成残留检验')
+    if (residualHits !== null && residualHits > 0) blockers.push(`模拟执行后仍残留 ${residualHits} 处精确命中`)
     return {
-      draft: { session, fingerprint, ops, files, warnings: [], blockers: [...new Set(blockers)], residualHits },
+      draft: { session, fingerprint, ops, files, coverage, warnings, blockers: [...new Set(blockers)], residualHits },
       hits,
     }
   }
 
   apply(plan: Plan): void {
-    applyPlanWithLive(plan, new Store(), (session) => this.liveState(session), this.stores(plan.session).map((s) => s.path))
+    applyPlanWithLive(plan, new Store(), (session) => this.liveState(session), this.stores(plan.session))
   }
 
   /** Copy one session into a new id under the same root. The parent stays byte-identical. */
@@ -256,14 +277,25 @@ export class DshAdapter implements Adapter {
     const source = this.readFile(session.file)
     const newId = `session-${randomUUID()}`
     const dir = join(this.sessionDir(session), '..', newId)
-    mkdirSync(dir, { recursive: true })
     const target = join(dir, basename(session.file))
-    const rewritten = source.text.replaceAll(session.sessionId, newId)
-    const out = encodeDshLog(rewritten, session.file.endsWith('.zstd'))
-    writeFileSync(target, out)
+    if (source.header.id !== session.sessionId) throw new Error('dsh 会话标识不匹配')
+    source.lines.set(0, { ...source.header, id: newId })
+    for (let i = 1; i < source.lines.length; i++) {
+      const event = asObject(source.lines.get(i))
+      if (event?.sessionId === session.sessionId) source.lines.set(i, { ...event, sessionId: newId })
+    }
+    if (source.lines.torn.size) throw new Error('dsh 会话不完整')
+    const out = encodeDshLog(source.lines.toString(), session.file.endsWith('.zstd'))
+    mkdirSync(dir, { mode: 0o700 })
+    try {
+      writeFileSync(target, out, { flag: 'wx', mode: 0o600 })
+    } catch (error) {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 })
+      throw error
+    }
     return {
       session: { platform: 'dsh', sessionId: newId, file: target, projectDir: dirname(target) },
-      cleanup: () => rmSync(dir, { recursive: true, force: true }),
+      cleanup: () => rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }),
     }
   }
 
@@ -390,7 +422,7 @@ export class DshAdapter implements Adapter {
           out.push(redact(store, line, hit))
         }
       }
-      if (seqs.has(Number(event.seq)) && !lineHits.some((h) => h.locator.pointer)) {
+      if (seqs.has(Number(event.seq))) {
         // Explicit seq without a text pointer: blank only textual message leaves, never type/seq.
         for (const leaf of stringLeaves(event)) {
           if (/(?:^|\/)(?:text|thinking)$/.test(leaf.pointer) || /^\/data\/(?:content|message\/content)$/.test(leaf.pointer)) {
@@ -406,12 +438,15 @@ export class DshAdapter implements Adapter {
         }
       }
     }
-    // De-duplicate explicit blanks and redactions by pointer.
+    const blanked = new Set(out.flatMap(o => o.op === 'blank-field' ? [o.line + ':' + o.pointer] : []))
+    // A single field can contain multiple independent redaction ranges.
     const seen = new Set<string>()
     return out.filter((op) => {
       const key = `${op.store.path}:${'line' in op ? op.line : ''}:${op.op}:${'pointer' in op ? op.pointer : ''}`
-      if (seen.has(key)) return false
-      seen.add(key)
+      const edit = op.op === 'redact-span' ? key + ':' + op.start + ':' + op.end : key
+      if (op.op === 'redact-span' && blanked.has(op.line + ':' + op.pointer)) return false
+      if (seen.has(edit)) return false
+      seen.add(edit)
       return true
     })
   }
@@ -429,30 +464,6 @@ export class DshAdapter implements Adapter {
       }))
   }
 
-  private residual(ops: Op[], stores: StoreRef[], targetTexts: string[]): number {
-    if (!targetTexts.length) return 0
-    const byPath = new Map<string, Op[]>()
-    for (const op of ops) byPath.set(op.store.path, [...(byPath.get(op.store.path) ?? []), op])
-    let n = 0
-    for (const store of stores) {
-      const list = byPath.get(store.path)
-      let text: string | undefined
-      if (!list?.length) text = store.path.endsWith('.zstd') ? readDshLog(store.path) : safeReadText(store.path)
-      else if (list.some((o) => o.op === 'delete-file')) text = undefined
-      else if (store.path.endsWith('.jsonl') || store.path.endsWith('.jsonl.zstd')) {
-        const f = new JsonlFile(readDshLog(store.path))
-        applyToJsonl(f, list)
-        text = f.toString()
-      } else {
-        const raw = safeReadText(store.path)
-        text = raw === undefined ? undefined : applyToText(raw, list) ?? undefined
-      }
-      if (!text) continue
-      for (const needle of targetTexts) n += findSpans(text, [needle]).length
-    }
-    return n
-  }
-
   private win32LockState(lock: string): LiveState {
     const name = `Local\\dsh-session-lock-${createHash('sha256').update(resolve(lock).toLowerCase()).digest('hex')}`
     const script = [
@@ -460,21 +471,26 @@ export class DshAdapter implements Adapter {
       'Add-Type -TypeDefinition @"',
       'using System; using System.Runtime.InteropServices;',
       'public static class DshLock {',
-      ' [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)] public static extern IntPtr OpenSemaphore(uint a, bool b, string n);',
-      ' [DllImport("kernel32.dll")] public static extern uint WaitForSingleObject(IntPtr h, uint ms);',
-      ' [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h);',
+      ' [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern IntPtr OpenSemaphore(uint access, bool inherit, string name);',
+      ' [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr handle, uint ms);',
+      ' [DllImport("kernel32.dll")] static extern bool ReleaseSemaphore(IntPtr handle, int count, IntPtr previous);',
+      ' [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);',
+      ' public static int Observe(string name) {',
+      '   IntPtr handle = OpenSemaphore(0x00100002, false, name);',
+      '   if (handle == IntPtr.Zero) return Marshal.GetLastWin32Error() == 2 ? 2 : 4;',
+      '   try {',
+      '     uint result = WaitForSingleObject(handle, 0);',
+      '     if (result == 258) return 0;',
+      '     if (result != 0) return 4;',
+      '     return ReleaseSemaphore(handle, 1, IntPtr.Zero) ? 3 : 4;',
+      '   } finally { CloseHandle(handle); }',
+      ' }',
       '}',
       '"@',
-      `$h=[DshLock]::OpenSemaphore(0x00100001,$false,'${name.replace(/'/g, "''")}')`,
-      'if($h -eq [IntPtr]::Zero){exit 2}',
-      '$r=[DshLock]::WaitForSingleObject($h,0)',
-      '[void][DshLock]::CloseHandle($h)',
-      'if($r -eq 0){exit 3}',
-      'if($r -eq 258){exit 0}',
-      'exit 4',
+      `exit [DshLock]::Observe('${name}')`,
     ].join('\n')
     try {
-      const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', timeout: 10000 })
+      const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', timeout: 10000, windowsHide: true })
       if (r.error) return 'unknown'
       if (r.status === 0) return 'live'
       if (r.status === 2 || r.status === 3) return 'idle'
@@ -521,16 +537,4 @@ function redact(store: StoreRef, line: number, hit: Hit): Op {
     replacement: '（已删除）',
     reason: 'dsh 命中文本',
   }
-}
-
-function mergeHits(base: Hit[], extra: Hit[]): Hit[] {
-  const seen = new Set(base.map((h) => `${h.store.path}:${h.locator.line ?? ''}:${h.locator.pointer ?? ''}:${h.locator.start ?? ''}:${h.locator.end ?? ''}`))
-  const out = [...base]
-  for (const hit of extra) {
-    const key = `${hit.store.path}:${hit.locator.line ?? ''}:${hit.locator.pointer ?? ''}:${hit.locator.start ?? ''}:${hit.locator.end ?? ''}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    out.push(hit)
-  }
-  return out
 }

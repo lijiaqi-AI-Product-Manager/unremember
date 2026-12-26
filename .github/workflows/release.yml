@@ -1,43 +1,78 @@
 name: Release
-
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
 
 jobs:
-  release:
+  build:
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          node-version: '22'
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
           cache: npm
-      - run: npm ci
-      - run: npm run typecheck
+      - run: npm ci --ignore-scripts
       - run: npm test
-      - run: npm run build
-      - name: Pack
+      - name: Build and validate one release archive
         run: |
-          mkdir -p release
-          npm pack --pack-destination release
+          test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+          mkdir release
+          npm pack --ignore-scripts --pack-destination release
+          npm run smoke -- release
           npm sbom --sbom-format cyclonedx > release/sbom.json
+          cp docs/release.md release/
           cd release
-          sha256sum ./*.tgz > SHA256SUMS
-      - name: Attest
-        uses: actions/attest-build-provenance@v2
+          sha256sum ./*.tgz sbom.json > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          subject-path: 'release/*'
-      - name: Publish
-        uses: softprops/action-gh-release@v2
+          name: release
+          path: release
+
+  github:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      attestations: write
+      id-token: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          files: |
-            release/*.tgz
-            release/SHA256SUMS
-            release/sbom.json
-          generate_release_notes: true
+          name: release
+      - run: sha256sum -c SHA256SUMS
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: |
+            *.tgz
+            sbom.json
+      - name: Publish and read back the attached package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "unremember $GITHUB_REF_NAME" --notes-file release.md ./*.tgz SHA256SUMS sbom.json
+          fi
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir fetched
+          (cd fetched && sha256sum -c SHA256SUMS)
+          cmp ./*.tgz fetched/*.tgz
+
+  npm:
+    needs: github
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/npm-publish.yml
+    secrets:
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}

@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { lstatSync, readdirSync, readFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
 
 export type JsonObject = Record<string, unknown>
@@ -100,7 +100,7 @@ export function listFiles(root: string, predicate: (file: string) => boolean = (
       else if (stat.isFile() && predicate(file)) out.push(file)
     }
   }
-  if (statSync(root, { throwIfNoEntry: false })) walk(root)
+  if (lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) walk(root)
   return out
 }
 

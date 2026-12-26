@@ -19,22 +19,26 @@ export function findSession(
   query: string,
   options: { platform?: Platform; cwd?: string } = {},
 ): { session: SessionRef; adapter: Adapter } {
-  if (query === 'last' && options.platform === undefined) {
-    const latest = listSessions({ cwd: options.cwd })[0]
-    if (!latest) throw new Error('找不到会话 "last"')
-    const adapter = latest.platform === 'claude-code' ? adapters('claude-code')[0]! : adapters('dsh')[0]!
-    return { session: latest, adapter }
+  if (!query.trim()) throw new Error('会话查询不能为空')
+  if (query === 'last') {
+    const latest = listSessions({ ...options, cwd: options.cwd ?? process.cwd() })[0]
+    if (!latest) throw new Error('当前目录没有会话，请指定 id 或 --cwd')
+    return { session: latest, adapter: adapters(latest.platform)[0]! }
   }
-  const candidates = adapters(options.platform)
+  const matches: Array<{ session: SessionRef; adapter: Adapter }> = []
   const errors: string[] = []
-  for (const adapter of candidates) {
+  for (const adapter of adapters(options.platform)) {
     try {
       const session = adapter.resolveSession(query, { cwd: options.cwd })
-      if (session) return { session, adapter }
+      if (session) matches.push({ session, adapter })
     } catch (error) {
       errors.push((error as Error).message)
     }
   }
+  const exact = matches.filter(m => m.session.sessionId === query)
+  if (exact.length === 1 && !errors.length) return exact[0]!
   if (errors.length) throw new Error(errors.join('\n'))
-  throw new Error(`找不到会话 "${query}"`)
+  if (matches.length > 1) throw new Error('多个平台找到会话，请指定 --platform')
+  if (matches.length === 1) return matches[0]!
+  throw new Error('找不到指定会话')
 }

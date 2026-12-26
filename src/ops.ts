@@ -1,7 +1,7 @@
 // Applying a plan's ops to file contents in memory. The same code runs twice: once at
 // plan time on copies (to prove nothing is left and nothing is broken) and once in apply.
 import { JsonlFile } from './fsx.js'
-import { getAt, redact, setAt } from './text.js'
+import { getAt, setAt } from './text.js'
 import type { Op } from './types.js'
 
 type LineOp = Exclude<Op, { op: 'delete-file' }>
@@ -27,7 +27,9 @@ export function applyToJsonl(file: JsonlFile, ops: Op[]) {
     for (const o of list) {
       if (o.op === 'redact-span') {
         const p = o.pointer ?? ''
-        spans.set(p, [...(spans.get(p) ?? []), { start: o.start, end: o.end, replacement: o.replacement }])
+        const group = spans.get(p) ?? []
+        group.push({ start: o.start, end: o.end, replacement: o.replacement })
+        spans.set(p, group)
       }
     }
     // Cut spans first: a later set-field may remove the array/object that held them.
@@ -38,15 +40,18 @@ export function applyToJsonl(file: JsonlFile, ops: Op[]) {
     }
     for (const o of list) {
       if (o.op === 'set-field' || o.op === 'blank-field') setAt(entry, o.pointer, o.value)
-      else if (o.op === 'relink') setAt(entry, o.pointer, o.to)
+      else if (o.op === 'relink') {
+        if (getAt(entry, o.pointer) !== o.from) throw new Error('relink source changed')
+        setAt(entry, o.pointer, o.to)
+      }
     }
-    const removals = list
-      .filter((o): o is Extract<LineOp, { op: 'remove-element' }> => o.op === 'remove-element')
-      .map((o) => splitIndex(o.pointer))
-      .sort((a, b) => (a.parent === b.parent ? b.index - a.index : a.parent.localeCompare(b.parent)))
+    const pointers = new Set(list.filter(o => o.op === 'remove-element').map(o => o.pointer))
+    const removals = Array.from(pointers, splitIndex).sort((a, b) =>
+      b.depth - a.depth || (a.parent === b.parent ? b.index - a.index : a.parent < b.parent ? -1 : 1))
     for (const { parent, index } of removals) {
       const arr = getAt(entry, parent)
       if (!Array.isArray(arr)) throw new Error(`line ${line}${parent} is not an array`)
+      if (index >= arr.length) throw new Error('array index out of range')
       arr.splice(index, 1)
     }
     file.set(line, entry)
@@ -55,34 +60,57 @@ export function applyToJsonl(file: JsonlFile, ops: Op[]) {
 
 /** Apply ops to a plain text file; returns null when the file should be deleted. */
 export function applyToText(text: string, ops: Op[]): string | null {
-  if (ops.some((o) => o.op === 'delete-file')) return null
-  const spans = ops
-    .filter((o): o is Extract<Op, { op: 'redact-span' }> => o.op === 'redact-span' && o.line === undefined)
-    .map((o) => ({ start: o.start, end: o.end, replacement: o.replacement }))
-  let out = spans.length ? redactAll(text, spans) : text
-  const dropLines = new Set(ops.filter((o) => o.op === 'delete-line').map((o) => (o as { line: number }).line))
-  if (dropLines.size) {
-    const eol = text.includes('\r\n') ? '\r\n' : '\n'
-    out = out
-      .split(/\r?\n/)
-      .filter((_, i) => !dropLines.has(i))
-      .join(eol)
+  if (ops.some(o => o.op === 'delete-file')) {
+    if (ops.length !== 1) throw new Error('conflicting file operations')
+    return null
   }
-  return out
+  const ranges: Edit[] = []
+  const removed = new Set<number>()
+  for (const op of ops) {
+    if (op.op === 'delete-line') removed.add(op.line)
+    else if (op.op === 'redact-span' && op.line === undefined && op.pointer === undefined) ranges.push(op)
+    else throw new Error('unexpected operation on a text file')
+  }
+  if (removed.size) {
+    const dropped: Edit[] = []
+    let line = 0
+    let start = text.startsWith('\uFEFF') ? 1 : 0
+    while (start < text.length) {
+      const newline = text.indexOf('\n', start)
+      const end = newline < 0 ? text.length : newline + 1
+      if (removed.delete(line++)) dropped.push({ start, end, replacement: '' })
+      start = end
+    }
+    if (removed.size) throw new Error('text line out of range')
+    // Match against original offsets. An index line may also contain a targeted word.
+    const kept = ranges.filter(r => !dropped.some(d => d.start <= r.start && d.end >= r.end))
+    return redactAll(text, [...kept, ...dropped])
+  }
+  return redactAll(text, ranges)
 }
 
-function redactAll(value: string, spans: Array<{ start: number; end: number; replacement: string }>): string {
-  const sorted = [...spans].sort((a, b) => a.start - b.start)
-  for (let i = 1; i < sorted.length; i++) if (sorted[i]!.start < sorted[i - 1]!.end) throw new Error('overlapping redactions')
-  // Replacements may differ per span, so cut right to left.
-  let out = value
-  for (const s of sorted.reverse()) out = redact(out, [s], s.replacement)
-  return out
+type Edit = { start: number; end: number; replacement: string }
+
+function redactAll(value: string, spans: Edit[]): string {
+  const sorted = [...spans].sort((a, b) => a.start - b.start || a.end - b.end)
+  const splitsPair = (i: number) => /[\uD800-\uDBFF]/.test(value.charAt(i - 1)) && /[\uDC00-\uDFFF]/.test(value.charAt(i))
+  const out: string[] = []
+  let at = 0
+  for (const s of sorted) {
+    if (!Number.isSafeInteger(s.start) || !Number.isSafeInteger(s.end) || s.start < 0 || s.end <= s.start
+      || s.end > value.length || splitsPair(s.start) || splitsPair(s.end)) throw new Error('invalid redaction range')
+    if (s.start < at) throw new Error('overlapping redactions')
+    out.push(value.slice(at, s.start), s.replacement)
+    at = s.end
+  }
+  out.push(value.slice(at))
+  return out.join('')
 }
 
-function splitIndex(pointer: string): { parent: string; index: number } {
+function splitIndex(pointer: string) {
   const at = pointer.lastIndexOf('/')
-  const index = Number(pointer.slice(at + 1))
-  if (!Number.isInteger(index)) throw new Error(`${pointer} does not end in an array index`)
-  return { parent: pointer.slice(0, at), index }
+  const token = pointer.slice(at + 1)
+  const index = Number(token)
+  if (at < 0 || !/^(0|[1-9][0-9]*)$/.test(token) || !Number.isSafeInteger(index)) throw new Error('invalid array index')
+  return { parent: pointer.slice(0, at), index, depth: pointer.split('/').length }
 }

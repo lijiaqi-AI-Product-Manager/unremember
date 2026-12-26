@@ -1,11 +1,10 @@
 // unremember's own state under ~/.unremember: plans, backups, pending requests and a journal.
-// None of it holds the forgotten text except backups (undo) and a 0600 pending request (skill input).
+// Local metadata may contain sensitive paths. Keep the whole state directory private.
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto'
 import {
   appendFileSync,
   chmodSync,
   closeSync,
-  copyFileSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -14,19 +13,13 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { join, resolve, sep } from 'node:path'
-import { sha256, sha256File, writeAtomic } from './fsx.js'
+import { join, resolve } from 'node:path'
+import { sha256, writeAtomic } from './fsx.js'
 import { dataHome } from './paths.js'
-import type { Plan, Platform, Target } from './types.js'
+import type { Plan, PlanOptions, Platform, SessionRef, Target } from './types.js'
 
-export interface BackupManifest {
-  v: 1
-  planId: string
-  createdAt: number
-  encrypted?: boolean
-  salt?: string
-  files: Array<{ path: string; sha256: string | null; copy?: string; iv?: string; tag?: string }>
-}
+import { createBackup, prepareRestore, readBackup, type BackupManifest } from './backups.js'
+export type { BackupManifest }
 
 export interface JournalEntry {
   t: number
@@ -43,12 +36,14 @@ export interface PendingRequest {
   createdAt: number
   /** Literal target variants; stored 0600 under pending/, never in a plan. */
   target: Target
+  options?: PlanOptions
+  fileHash?: string
 }
 
 export class Store {
   readonly dir: string
   constructor(dir = dataHome()) {
-    this.dir = dir
+    this.dir = resolve(dir)
   }
 
   lockPlan(id: string): () => void {
@@ -63,16 +58,34 @@ export class Store {
       if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') throw new Error(`计划正在执行：${id}`)
       throw error
     }
-    writeFileSync(file, String(process.pid), { flag: 'a' })
-    closeSync(fd)
+    try {
+      try { writeFileSync(fd, String(process.pid)) } finally { closeSync(fd) }
+    } catch (error) {
+      rmSync(file, { force: true })
+      throw error
+    }
     return () => rmSync(file, { force: true })
+  }
+
+  /** Multiple plans can edit the same shared history and project memory. */
+  lockWriter(id: string): () => void {
+    const release = this.lockPlan('workspace-writer')
+    try {
+      const unlock = this.lockPlan(id)
+      return () => {
+        try { unlock() } finally { release() }
+      }
+    } catch (error) {
+      release()
+      throw error
+    }
   }
 
   newPlanId(now = Date.now()): string {
     const d = new Date(now)
     const pad = (n: number) => String(n).padStart(2, '0')
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
-    return `${stamp}-${randomBytes(2).toString('hex')}`
+    return `${stamp}-${randomBytes(6).toString('hex')}`
   }
 
   private planFile(id: string) {
@@ -90,14 +103,23 @@ export class Store {
   }
 
   savePlan(plan: Plan) {
-    writeAtomic(this.planFile(plan.id), JSON.stringify(plan, null, 1))
+    const unlock = this.lockPlan(plan.id)
+    try {
+      if (existsSync(this.planFile(plan.id))) throw new Error('已有同名计划，请重新生成计划')
+      writeAtomic(this.planFile(plan.id), JSON.stringify(plan, null, 1))
+    } finally {
+      unlock()
+    }
   }
 
   loadPlan(id: string): Plan | undefined {
     try {
-      return JSON.parse(readFileSync(this.planFile(id), 'utf8')) as Plan
-    } catch {
-      return undefined
+      const plan = JSON.parse(readFileSync(this.planFile(id), 'utf8')) as Plan
+      if (plan.id !== id || plan.v !== 1) throw new Error('计划文件和标识不一致')
+      return plan
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+      throw error
     }
   }
 
@@ -111,65 +133,33 @@ export class Store {
     rmSync(this.planFile(id), { force: true })
   }
 
-  /** Copy every file (or record its absence) before apply touches it. */
-  backup(planId: string, paths: string[], now = Date.now()): BackupManifest {
-    const dir = this.backupDir(planId)
-    if (existsSync(join(dir, 'manifest.json'))) throw new Error(`backup for ${planId} already exists`)
-    mkdirSync(join(dir, 'files'), { recursive: true, mode: 0o700 })
-    try { chmodSync(dir, 0o700) } catch {}
-    const passphrase = encryptionPassphrase()
-    const salt = passphrase ? randomBytes(16) : undefined
-    const key = passphrase && salt ? scryptSync(passphrase, salt, 32) : undefined
-    const files = [...new Set(paths)].map((path, i) => {
-      const sha = sha256File(path)
-      if (sha === null) return { path, sha256: null }
-      const copy = join('files', String(i))
-      if (key) {
-        const plain = readFileSync(path)
-        const iv = randomBytes(12)
-        const cipher = createCipheriv('aes-256-gcm', key, iv)
-        const encrypted = Buffer.concat([cipher.update(plain), cipher.final()])
-        writeFileSync(join(dir, copy), encrypted, { mode: 0o600 })
-        try { chmodSync(join(dir, copy), 0o600) } catch {}
-        return { path, sha256: sha, copy, iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64') }
-      }
-      copyFileSync(path, join(dir, copy))
-      try { chmodSync(join(dir, copy), 0o600) } catch {}
-      return { path, sha256: sha, copy }
-    })
-    const manifest: BackupManifest = { v: 1, planId, createdAt: now, ...(key ? { encrypted: true, salt: salt!.toString('base64') } : {}), files }
-    writeAtomic(join(dir, 'manifest.json'), JSON.stringify(manifest, null, 1))
-    return manifest
+  backup(planId: string, paths: string[], now = Date.now(), after?: ReadonlyMap<string, string | null>, session?: SessionRef): BackupManifest {
+    return createBackup(this.backupDir(planId), planId, paths, now, encryptionPassphrase(), after, session)
   }
 
   readManifest(planId: string): BackupManifest | undefined {
-    try {
-      return JSON.parse(readFileSync(join(this.backupDir(planId), 'manifest.json'), 'utf8')) as BackupManifest
-    } catch {
-      return undefined
-    }
+    return readBackup(this.backupDir(planId), planId)
   }
 
-  /** Put every file back as it was; returns paths whose restored hash did not match. */
-  restore(planId: string): { restored: string[]; mismatched: string[] } {
+  private stageRestore(planId: string, touched?: ReadonlyMap<string, string | null>) {
     const manifest = this.readManifest(planId)
-    if (!manifest) throw new Error(`no backup for ${planId}`)
-    const restored: string[] = []
-    const mismatched: string[] = []
-    for (const f of manifest.files) {
-      if (f.sha256 === null) {
-        rmSync(f.path, { force: true })
-      } else {
-        const copy = resolve(this.backupDir(planId), f.copy!)
-        if (!copy.startsWith(resolve(this.backupDir(planId)) + sep)) throw new Error(`备份路径越界：${f.copy}`)
-        const raw = readFileSync(copy)
-        const plain = manifest.encrypted ? decryptBackup(raw, manifest, f) : raw
-        writeAtomic(f.path, plain)
-        if (sha256File(f.path) !== f.sha256) mismatched.push(f.path)
-      }
-      restored.push(f.path)
+    if (!manifest) throw new Error('no backup for ' + planId)
+    const key = manifest.encrypted ? encryptionPassphrase() : undefined
+    return prepareRestore(this.backupDir(planId), manifest, key, touched)
+  }
+
+  inspectBackup(planId: string) {
+    return this.stageRestore(planId).summary
+  }
+
+  restore(planId: string, touched?: ReadonlyMap<string, string | null>): { restored: string[]; mismatched: string[] } {
+    // An interrupted apply still holds this lock during recovery.
+    const release = touched ? undefined : this.lockWriter(planId)
+    try {
+      return this.stageRestore(planId, touched).commit()
+    } finally {
+      release?.()
     }
-    return { restored, mismatched }
   }
 
   listBackups(): BackupManifest[] {
@@ -182,7 +172,12 @@ export class Store {
   }
 
   purgeBackup(planId: string) {
-    rmSync(this.backupDir(planId), { recursive: true, force: true })
+    const release = this.lockWriter(planId)
+    try {
+      rmSync(this.backupDir(planId), { recursive: true, force: true })
+    } finally {
+      release()
+    }
   }
 
   journal(entry: JournalEntry) {
@@ -193,9 +188,14 @@ export class Store {
   }
 
   /** A skill writes this while the session is still live; resume consumes it. */
-  savePending(request: PendingRequest) {
+  savePending(request: PendingRequest, replace = false) {
     const file = this.pendingFile(request.sessionId)
-    mkdirSync(join(this.dir, 'pending'), { recursive: true })
+    if (existsSync(file)) {
+      const previous = this.loadPending(request.sessionId)
+      if (previous?.platform !== request.platform) throw new Error('同名待办属于其他平台')
+      if (!replace) throw new Error('已有待办，如需替换请加 --yes')
+    }
+    mkdirSync(join(this.dir, 'pending'), { recursive: true, mode: 0o700 })
     const plain = Buffer.from(JSON.stringify(request, null, 1), 'utf8')
     const passphrase = encryptionPassphrase()
     if (passphrase) {
@@ -222,7 +222,13 @@ export class Store {
   }
 
   loadPending(sessionId: string): PendingRequest | undefined {
-    return readPendingFile(this.pendingFile(sessionId))
+    const p = readPendingFile(this.pendingFile(sessionId))
+    if (p && (p.sessionId !== sessionId || p.v !== 1 || !p.target)) throw new Error('待办标识或版本不匹配')
+    return p
+  }
+
+  checkPending(request: PendingRequest) {
+    if (JSON.stringify(this.loadPending(request.sessionId)) !== JSON.stringify(request)) throw new Error('待办已变更，请重新核对')
   }
 
   removePending(sessionId: string) {
@@ -254,24 +260,11 @@ function encryptionPassphrase(): string | undefined {
   const file = process.env.UNREMEMBER_ENCRYPTION_KEY_FILE?.trim()
   if (!file) return undefined
   try {
-    return readFileSync(file, 'utf8').trim() || undefined
+    const key = readFileSync(file, 'utf8').trim()
+    if (!key) throw new Error('empty key')
+    return key
   } catch {
-    throw new Error('UNREMEMBER_ENCRYPTION_KEY_FILE 不可读')
-  }
-}
-
-function decryptBackup(raw: Buffer, manifest: BackupManifest, f: BackupManifest['files'][number]): Buffer {
-  const salt = manifest.salt
-  if (!salt || !f.iv || !f.tag) throw new Error('备份加密元数据不完整')
-  const passphrase = encryptionPassphrase()
-  if (!passphrase) throw new Error('备份已加密：请设置 UNREMEMBER_ENCRYPTION_KEY')
-  try {
-    const key = scryptSync(passphrase, Buffer.from(salt, 'base64'), 32)
-    const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(f.iv, 'base64'))
-    decipher.setAuthTag(Buffer.from(f.tag, 'base64'))
-    return Buffer.concat([decipher.update(raw), decipher.final()])
-  } catch {
-    throw new Error('备份解密失败：密钥错误或备份已损坏')
+    throw new Error('UNREMEMBER_ENCRYPTION_KEY_FILE 为空或不可读')
   }
 }
 

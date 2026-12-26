@@ -18,6 +18,7 @@ export function buildPlan(store: Store, draft: PlanDraft, target: Target): Plan 
     fingerprint: draft.fingerprint,
     ops: draft.ops,
     files: draft.files,
+    coverage: draft.coverage,
     warnings: draft.warnings,
     blockers: draft.blockers,
     residualHits: draft.residualHits,

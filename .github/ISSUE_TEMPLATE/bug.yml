@@ -12,7 +12,7 @@ body:
     id: version
     attributes:
       label: unremember version / commit
-      placeholder: v0.1.0 or 9e09fea
+      placeholder: v2.0.0 or a commit hash
     validations:
       required: true
   - type: dropdown

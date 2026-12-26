@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { excerpt, findSpans, getAt, mask, redact, setAt, stringLeaves } from '../src/text.js'
+import { compileMatcher, excerpt, findSpans, getAt, mask, redact, setAt, stringLeaves } from '../src/text.js'
 
 describe('findSpans', () => {
   it('finds a literal secret', () => {
@@ -52,5 +52,26 @@ describe('JSON pointers', () => {
     setAt(copy, '/message/content/1/text', '')
     expect(getAt(copy, '/message/content/1/text')).toBe('')
     expect(getAt(copy, '/x~1y')).toBe('z')
+  })
+})
+
+describe('compiled matching', () => {
+  it.each([
+    ['cafe\u0301', 'CAFÉ'], ['\u1100\u1161', '가'], ['e\u200b\u0301', 'é'],
+    ['ﬀ', 'ff'], ['🙂', '🙂'], ['ＡＢＣ', 'abc'], ['Σς', 'σσ'],
+  ])('matches the source span of %s', (original, needle) => {
+    const input = '前' + original + '后'
+    const spans = compileMatcher([needle, needle])(input)
+    expect(spans).toEqual([{ start: 1, end: 1 + original.length, needle: 0 }])
+    expect(redact(input, spans)).toBe('前后')
+  })
+  it('retains the needle index and does not retain matches across calls', () => {
+    const match = compileMatcher(['', '\u200b', 'word', 'Word'])
+    expect(match('word').map(s => s.needle)).toEqual([2])
+    expect(match('a')).toEqual([])
+    expect(match('WORD WORD')).toHaveLength(2)
+  })
+  it('does not display a complete short or punctuation-only token', () => {
+    for (const input of ['a', '谢', ':-)', '7-2']) expect(mask(input)).not.toBe(input)
   })
 })

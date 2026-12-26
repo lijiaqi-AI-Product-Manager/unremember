@@ -1,13 +1,14 @@
+import { beginScan, sameDirectory, checkSession, historyBelongs } from './scope.js'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
-import { JsonlFile, sha256File } from './fsx.js'
-import { applyToJsonl, applyToText } from './ops.js'
+import { JsonlFile } from './fsx.js'
+import { editable, residual, structured } from './content.js'
 import { applyPlanWithLive } from './apply-core.js'
 import { Store } from './store.js'
 import { claudeConfigDir } from './paths.js'
 import { pidAlive } from './proc.js'
-import { excerpt, findSpans, getAt, stringLeaves } from './text.js'
-import { semanticConfig, semanticLocate, toHits } from './semantic.js'
+import { compileMatcher, excerpt, findSpans, getAt, stringLeaves } from './text.js'
+import { mergeHits, semanticConfig, semanticLocate, toHits } from './semantic.js'
 import type {
   Adapter,
   FormatFingerprint,
@@ -97,11 +98,11 @@ export class ClaudeAdapter implements Adapter {
     const out: SessionInfo[] = []
     for (const file of listFiles(this.projectsDir(), (f) => f.endsWith('.jsonl'))) {
       const relative = file.slice(this.projectsDir().length + 1)
-      if (relative.split(/[\\/]/).length < 2) continue
+      if (relative.split(/[\\/]/).length !== 2) continue
       if (relative.includes(`${'subagents'}${'/'}`) || relative.includes(`${'subagents'}${'\\'}`)) continue
       const info = this.sessionInfo(file)
       if (!info) continue
-      if (options.cwd && resolve(options.cwd) !== resolve(info.cwd ?? info.projectDir ?? '')) continue
+      if (options.cwd && !sameDirectory(options.cwd, info.cwd ?? info.projectDir)) continue
       out.push(info)
     }
     out.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
@@ -112,15 +113,16 @@ export class ClaudeAdapter implements Adapter {
     const sessions = this.listSessions(options)
     if (query === 'last') {
       const cwd = options.cwd ? resolve(options.cwd) : resolve(process.cwd())
-      return sessions.find((s) => (s.cwd ?? s.projectDir) && resolve((s.cwd ?? s.projectDir)!) === cwd) ?? sessions[0]
+      return sessions.find((s) => sameDirectory(s.cwd ?? s.projectDir, cwd))
     }
     const absolute = resolve(query)
     if (absolute.endsWith('.jsonl')) {
       const info = this.sessionInfo(absolute)
       if (info) return info
     }
-    const exact = sessions.find((s) => s.sessionId === query)
-    if (exact) return exact
+    const exact = sessions.filter(s => s.sessionId === query)
+    if (exact.length > 1) throw new Error('会话 id 不唯一，请指定路径')
+    if (exact.length === 1) return exact[0]
     const prefixed = sessions.filter((s) => s.sessionId.startsWith(query))
     if (prefixed.length === 1) return prefixed[0]
     if (prefixed.length > 1) throw new Error(`会话 id 前缀 "${query}" 不唯一`)
@@ -132,18 +134,18 @@ export class ClaudeAdapter implements Adapter {
     if (!existsSync(this.sessionsDir())) return 'unknown'
     let names: string[]
     try {
-      names = listFiles(this.sessionsDir(), (f) => f.endsWith('.json')).map((f) => basename(f))
+      names = listFiles(this.sessionsDir(), (f) => f.endsWith('.json'))
     } catch {
       return 'unknown'
     }
     try {
       for (const name of names) {
-        const raw = safeReadText(join(this.sessionsDir(), name))
-        if (!raw) continue
+        const raw = safeReadText(name)
+        if (!raw) return 'unknown'
         const meta = asObject(JSON.parse(raw))
         if (!meta || asString(meta.sessionId) !== session.sessionId) continue
         const pid = typeof meta.pid === 'number' ? meta.pid : Number(meta.pid)
-        if (!Number.isInteger(pid)) return 'unknown'
+        if (!Number.isSafeInteger(pid) || pid < 1) return 'unknown'
         if (pidAlive(pid)) return 'live'
       }
       return 'idle' // no live marker found; a closed session may legitimately have none
@@ -153,6 +155,7 @@ export class ClaudeAdapter implements Adapter {
   }
 
   stores(session: SessionRef): StoreRef[] {
+    checkSession(session)
     const out: StoreRef[] = [{ kind: 'cc-transcript', path: session.file }]
     const projectDir = session.projectDir ?? dirname(session.file)
     const sessionDir = join(projectDir, session.sessionId)
@@ -184,22 +187,26 @@ export class ClaudeAdapter implements Adapter {
     if (target.about && !target.text?.length && !target.messageIds?.length && !options.semantic) {
       throw new Error('--about 需要同时传 --semantic')
     }
-    const targetTexts = [...(target.text ?? [])].filter((s) => s.length > 0)
+    const targetTexts = [...new Set(target.text ?? [])]
+    if (targetTexts.some(t => !t.trim() || !findSpans(t, [t]).length)) throw new Error('目标文本不能为空或只含不可见字符')
+    const match = compileMatcher(targetTexts)
     if (!targetTexts.length && !target.messageIds?.length && !(options.semantic && target.about)) throw new Error('没有目标文本、message id 或 --about --semantic')
     const maxBytes = Number(process.env.UNREMEMBER_MAX_SESSION_BYTES ?? 48 * 1024 * 1024)
     if (Number.isFinite(maxBytes) && maxBytes > 0 && statSync(session.file).size > maxBytes) {
       throw new Error(`会话文件 ${statSync(session.file).size} bytes 超过安全上限 ${maxBytes}；可设置 UNREMEMBER_MAX_SESSION_BYTES 提高上限，但大会话可能消耗数 GB 内存`)
     }
 
-    const stores = this.stores(session)
+    const { stores, coverage, warnings, verify } = beginScan(session, this.stores(session), options)
     const hits: Hit[] = []
     const parseBlockers: string[] = []
+    let metadata = 0
     const explicitLines = new Set<number>()
     const transcript = JsonlFile.read(session.file)
     const entries = Array.from({ length: transcript.length }, (_, i) => transcript.get(i))
     const byUuid = new Map<string, number>()
     entries.forEach((entry, line) => {
       const uuid = asString(asObject(entry)?.uuid)
+      if (uuid && byUuid.has(uuid)) parseBlockers.push('会话存在重复消息标识')
       if (uuid) byUuid.set(uuid, line)
     })
     for (const id of target.messageIds ?? []) {
@@ -217,23 +224,16 @@ export class ClaudeAdapter implements Adapter {
     }
 
     for (const store of stores) {
-      const isJsonl = store.path.endsWith('.jsonl')
-      if (isJsonl) {
+      if (structured(store)) {
         const file = store.path === session.file ? transcript : JsonlFile.read(store.path)
         for (let line = 0; line < file.length; line++) {
           const entry = file.get(line)
           if (entry === undefined) continue
-          if (store.kind === 'cc-history') {
-            const o = asObject(entry)
-            const sid = asString(o?.sessionId)
-            const project = asString(o?.project) ?? asString(o?.cwd)
-            if (sid !== undefined && sid !== session.sessionId) continue
-            if (sid === undefined && project !== undefined && session.cwd && resolve(project) !== resolve(session.cwd)) continue
-            if (sid === undefined && project === undefined) continue
-          }
+          if (store.kind === 'cc-history' && !historyBelongs(entry, session)) continue
           if (targetTexts.length) {
             for (const leaf of stringLeaves(entry)) {
-              for (const span of findSpans(leaf.value, targetTexts)) {
+              for (const span of match(leaf.value)) {
+                if (!editable(leaf.pointer)) { metadata++; continue }
                 hits.push({
                   store,
                   locator: { line, pointer: leaf.pointer, start: span.start, end: span.end },
@@ -249,7 +249,7 @@ export class ClaudeAdapter implements Adapter {
       } else {
         const text = safeReadText(store.path)
         if (text === undefined) continue
-        for (const span of findSpans(text, targetTexts)) {
+        for (const span of match(text)) {
           hits.push({ store, locator: { start: span.start, end: span.end }, how: 'exact', confidence: 1, excerpt: excerpt(text, span) })
         }
       }
@@ -261,6 +261,7 @@ export class ClaudeAdapter implements Adapter {
       if (!description.trim()) throw new Error('--semantic 需要一个目标描述')
       const semantic = await semanticLocate(session, stores, description, targetTexts)
       const merged = mergeHits(hits, toHits(semantic))
+      warnings.push('语义定位是候选建议，请逐项检查，无法证明已覆盖所有转述')
       hits.length = 0
       hits.push(...merged)
     }
@@ -268,7 +269,7 @@ export class ClaudeAdapter implements Adapter {
     const fingerprint = this.fingerprint(entries, hits)
     const blockers: string[] = [...parseBlockers]
     if (!Object.keys(fingerprint.entryTypes).some((t) => t === 'user' || t === 'assistant')) blockers.push('没有识别到 user/assistant 结构，拒绝执行')
-    if (fingerprint.unknownTypes.some((type) => hits.some((h) => asString(asObject(entries[h.locator.line ?? -1])?.type) === type))) {
+    if (fingerprint.unknownTypes.some((type) => hits.some((h) => h.store.path === session.file && asString(asObject(entries[h.locator.line ?? -1])?.type) === type))) {
       blockers.push('命中落在未知条目类型上；格式可能变了，拒绝执行')
     }
 
@@ -314,14 +315,11 @@ export class ClaudeAdapter implements Adapter {
       }
     }
 
-    const touched = [...new Set(ops.filter((o) => o.op !== 'delete-file').map((o) => o.store.path))]
-    const deletedFiles = [...new Set(ops.filter((o) => o.op === 'delete-file').map((o) => o.store.path))]
-    const files = [...touched, ...deletedFiles]
-      .map((path) => ({ path, sha256Before: sha256File(path) }))
-      .filter((f, i, a) => a.findIndex((x) => x.path === f.path) === i)
-
-    const residualHits = this.residual(ops, stores, targetTexts, session)
-    if (residualHits > 0) blockers.push(`模拟执行后仍残留 ${residualHits} 处精确命中`)
+    if (metadata) warnings.push('结构标识或元数据中有 ' + metadata + ' 处匹配，保留原值，不计入正文残留')
+    const residualHits = parseBlockers.length ? null : residual(session, stores, ops, targetTexts)
+    const files = verify(ops)
+    if (parseBlockers.length) warnings.push('解析失败，未完成残留检验')
+    if (residualHits !== null && residualHits > 0) blockers.push(`模拟执行后仍残留 ${residualHits} 处精确命中`)
     if (session.platform !== 'claude-code') throw new Error('adapter/session platform mismatch')
 
     return {
@@ -330,7 +328,8 @@ export class ClaudeAdapter implements Adapter {
         fingerprint,
         ops,
         files,
-        warnings: [],
+        coverage,
+        warnings,
         blockers: [...new Set(blockers)],
         residualHits,
       },
@@ -339,7 +338,7 @@ export class ClaudeAdapter implements Adapter {
   }
 
   apply(plan: Plan): void {
-    applyPlanWithLive(plan, new Store(), (session) => this.liveState(session), this.stores(plan.session).map((s) => s.path))
+    applyPlanWithLive(plan, new Store(), (session) => this.liveState(session), this.stores(plan.session))
   }
 
   private sessionInfo(file: string): SessionInfo | undefined {
@@ -349,6 +348,7 @@ export class ClaudeAdapter implements Adapter {
     const first = entries.find((e) => asObject(e) !== undefined)
     if (!first) return undefined
     const obj = asObject(first)!
+    if (obj.type === 'session' && obj.id) return undefined
     const sessionId = asString(obj.sessionId) ?? basename(file, '.jsonl')
     const projectDir = dirname(file)
     const cwd = entries.map((e) => asString(asObject(e)?.cwd)).find((v): v is string => !!v)
@@ -595,16 +595,12 @@ export class ClaudeAdapter implements Adapter {
 
   private historyOps(store: StoreRef, hits: Hit[], session: SessionRef): Op[] {
     const text = safeReadText(store.path) ?? ''
-    const lines = jsonLines(text)
+    const lines = new JsonlFile(text).raw
     const out: Op[] = []
     for (const line of [...new Set(hits.map((h) => h.locator.line ?? -1).filter((i) => i >= 0))]) {
       let parsed: unknown
       try { parsed = JSON.parse(lines[line] ?? '') } catch { parsed = undefined }
-      const obj = asObject(parsed)
-      const sessionId = asString(obj?.sessionId)
-      const project = asString(obj?.project) ?? asString(obj?.cwd)
-      if (sessionId !== undefined && sessionId !== session.sessionId) continue
-      if (sessionId === undefined && project !== undefined && session.cwd && resolve(project) !== resolve(session.cwd)) continue
+      if (!historyBelongs(parsed, session)) continue
       out.push({ op: 'delete-line', store, line, reason: '命中用户输入历史' })
     }
     return out
@@ -612,7 +608,6 @@ export class ClaudeAdapter implements Adapter {
 
   private memoryOps(store: StoreRef, hits: Hit[], targetTexts: string[]): Op[] {
     const text = safeReadText(store.path) ?? ''
-    const spans = findSpans(text, targetTexts)
     const heading = text.split(/\r?\n/).find((line) => /^#{1,3}\s/.test(line)) ?? ''
     const dedicated = store.kind === 'cc-memory' && (findSpans(basename(store.path), targetTexts).length > 0 || findSpans(heading, targetTexts).length > 0)
     if (dedicated) return [{ op: 'delete-file', store, reason: '专门记录目标的 memory 文件' }]
@@ -651,60 +646,11 @@ export class ClaudeAdapter implements Adapter {
       }))
   }
 
-  private residual(ops: Op[], stores: StoreRef[], targetTexts: string[], session: SessionRef): number {
-    if (!targetTexts.length) return 0
-    const byPath = new Map<string, Op[]>()
-    for (const op of ops) byPath.set(op.store.path, [...(byPath.get(op.store.path) ?? []), op])
-    let count = 0
-    for (const store of stores) {
-      const list = byPath.get(store.path)
-      let text: string | null
-      if (!list?.length) {
-        text = safeReadText(store.path) ?? null
-      } else if (list.some((o) => o.op === 'delete-file')) {
-        text = null
-      } else {
-        const raw = safeReadText(store.path)
-        if (raw === undefined) text = null
-        else if (store.path.endsWith('.jsonl')) {
-          const file = new JsonlFile(raw)
-          applyToJsonl(file, list)
-          text = file.toString()
-        } else {
-          text = applyToText(raw, list)
-        }
-      }
-      if (!text) continue
-      const scan = store.kind === 'cc-history' ? text.split(/\r?\n/).filter((line) => {
-        try {
-          const o = asObject(JSON.parse(line))
-          const sid = asString(o?.sessionId)
-          const project = asString(o?.project)
-          if (sid !== undefined) return sid === session.sessionId
-          if (project === undefined) return false
-          return !session.cwd || resolve(project) === resolve(session.cwd)
-        } catch { return false }
-      }).join('\n') : text
-      for (const needle of targetTexts) count += findSpans(scan, [needle]).length
-    }
-    return count
-  }
+
 }
 
 
 function isCompactBoundary(entry: unknown): boolean {
   const obj = asObject(entry)
   return obj?.type === 'system' && obj.subtype === 'compact_boundary'
-}
-
-function mergeHits(base: Hit[], extra: Hit[]): Hit[] {
-  const seen = new Set(base.map((h) => `${h.store.path}:${h.locator.line ?? ''}:${h.locator.pointer ?? ''}:${h.locator.start ?? ''}:${h.locator.end ?? ''}`))
-  const out = [...base]
-  for (const hit of extra) {
-    const key = `${hit.store.path}:${hit.locator.line ?? ''}:${hit.locator.pointer ?? ''}:${hit.locator.start ?? ''}:${hit.locator.end ?? ''}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    out.push(hit)
-  }
-  return out
 }

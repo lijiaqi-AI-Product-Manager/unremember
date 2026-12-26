@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { readDshLog } from './fsx.js'
-import { JsonlFile } from './fsx.js'
-import { findSpans, stringLeaves } from './text.js'
+import { documentFor, editable, structured } from './content.js'
+import { historyBelongs } from './scope.js'
+import { stringLeaves } from './text.js'
 import type { Hit, SessionRef, StoreRef } from './types.js'
 
 export interface SemanticConfig {
@@ -49,10 +50,9 @@ export async function semanticLocate(
   literals: string[] = [],
 ): Promise<SemanticHit[]> {
   const config = requireConfig()
-  const candidates = buildCandidates(stores)
+  const candidates = buildCandidates(stores, session)
   if (!candidates.length) return []
-  const bytes = Buffer.byteLength(candidates.map((c) => c.text).join('\n'), 'utf8')
-  if (bytes > 512 * 1024) throw new Error(`semantic 候选文本 ${bytes} bytes 超过 512KB；请缩小 --text 或改用精确匹配`)
+  if (Buffer.byteLength(about) + Buffer.byteLength(literals.join('\n')) > 16 * 1024) throw new Error('semantic 目标过长')
   const out: SemanticHit[] = []
   for (let i = 0; i < candidates.length; i += 8) {
     const batch = candidates.slice(i, i + 8)
@@ -73,27 +73,22 @@ export async function semanticLocate(
       },
     ])
     const parsed = parseJson(reply)
-    if (!parsed) throw new Error('semantic provider 返回了无法解析的定位结果')
-    const hits = Array.isArray(parsed.hits) ? parsed.hits : []
-    for (const raw of hits) {
-      const obj = raw as Record<string, unknown>
-      const id = typeof obj.id === 'string' ? obj.id : ''
-      const quote = typeof obj.quote === 'string' ? obj.quote : ''
-      const confidence = typeof obj.confidence === 'number' ? obj.confidence : 0.7
-      if (!quote || confidence < 0.5) continue
-      const candidate = candidates.find((c) => c.id === id)
+    if (!parsed || !Array.isArray(parsed.hits)) throw new Error('semantic provider 返回了无法解析的定位结果')
+    for (const raw of parsed.hits) {
+      if (!raw || typeof raw !== 'object') continue
+      const { id, quote, confidence } = raw
+      if (typeof quote !== 'string' || !quote.trim() || !Number.isFinite(confidence) || confidence < 0.5 || confidence > 1) continue
+      const candidate = batch.find(c => c.id === id)
       if (!candidate) continue
-      if (candidate.pointer !== undefined && candidate.line !== undefined) {
-        const rawLine = candidateTextFor(session, candidate)
-        const leaf = rawLine?.leaves.find((l) => findSpans(l.value, [quote]).length > 0)
-        if (!leaf) continue
-        const span = findSpans(leaf.value, [quote])[0]
-        if (!span) continue
-        out.push({ store: candidate.store, line: candidate.line, pointer: leaf.pointer, start: span.start, end: span.end, confidence, reason: 'semantic locator' })
-      } else if (candidate.absoluteStart !== undefined) {
-        const span = findSpans(candidate.text, [quote])[0]
-        if (!span) continue
-        out.push({ store: candidate.store, start: candidate.absoluteStart + span.start, end: candidate.absoluteStart + span.end, confidence, reason: 'semantic locator' })
+      // Bind the provider's exact quote to one string from this batch. Never rescan a different field.
+      let index = candidate.text.indexOf(quote)
+      while (index >= 0) {
+        const start = (candidate.absoluteStart ?? 0) + index
+        out.push({
+          store: candidate.store, line: candidate.line, pointer: candidate.pointer,
+          start, end: start + quote.length, confidence, reason: 'semantic locator',
+        })
+        index = candidate.text.indexOf(quote, index + quote.length)
       }
     }
   }
@@ -130,7 +125,14 @@ function requireConfig(): SemanticConfig {
 async function chat(config: SemanticConfig, messages: Array<{ role: string; content: string }>): Promise<string> {
   const base = config.baseUrl.replace(/\/+$/, '')
   const url = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`
-  const response = await fetch(url, {
+  const endpoint = new URL(url)
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname)
+  if (endpoint.username || endpoint.password || endpoint.search || endpoint.hash ||
+    !(endpoint.protocol === 'https:' || (local && endpoint.protocol === 'http:'))) {
+    throw new Error('semantic 接口须为 HTTPS 或本机 HTTP，请勿在地址中加入凭据或查询参数')
+  }
+  const response = await fetch(endpoint, {
+    redirect: 'error',
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -159,51 +161,36 @@ function parseJson(text: string): Record<string, any> | undefined {
   }
 }
 
-function candidateTextFor(session: SessionRef, candidate: SemanticCandidate): { leaves: Array<{ pointer: string; value: string }> } | undefined {
-  if (candidate.line === undefined) return undefined
-  let file: JsonlFile
-  try {
-    file = candidate.store.path.endsWith('.zstd')
-      ? new JsonlFile(readDshLog(candidate.store.path))
-      : new JsonlFile(readFileSync(candidate.store.path, 'utf8'))
-  } catch {
-    return undefined
-  }
-  const entry = file.get(candidate.line)
-  if (!entry) return undefined
-  return { leaves: [...stringLeaves(entry)].filter((l) => l.value.trim().length > 0) }
-}
-
-export function buildCandidates(stores: StoreRef[]): SemanticCandidate[] {
+export function buildCandidates(stores: StoreRef[], session?: SessionRef): SemanticCandidate[] {
   const out: SemanticCandidate[] = []
+  let bytes = 0
+  function add(candidate: Omit<SemanticCandidate, 'id'>) {
+    if (!candidate.text.trim()) return
+    bytes += Buffer.byteLength(candidate.text)
+    if (bytes > 512 * 1024 || out.length >= 4000) throw new Error('semantic 候选过多，请缩小存储范围或使用精确匹配')
+    if (candidate.text.length > 5000) throw new Error('semantic 单条候选过长，请使用精确匹配')
+    out.push({ ...candidate, id: 'c' + out.length })
+  }
   for (const store of stores) {
-    let text: string
-    try {
-      text = store.path.endsWith('.zstd') ? readDshLog(store.path) : readFileSync(store.path, 'utf8')
-    } catch {
-      continue
-    }
-    if (store.path.endsWith('.jsonl') || store.path.endsWith('.jsonl.zstd')) {
-      const file = new JsonlFile(text)
+    const text = store.kind.startsWith('dsh-session') ? readDshLog(store.path) : readFileSync(store.path, 'utf8')
+    if (structured(store)) {
+      const file = documentFor(store, text)
       for (let line = 0; line < file.length; line++) {
         const entry = file.get(line)
         if (!entry) continue
-        const leaves = [...stringLeaves(entry)].filter((leaf) => meaningfulLeaf(leaf.pointer, leaf.value))
-        if (!leaves.length) continue
-        const body = leaves.map((l) => `${l.pointer}: ${l.value}`).join('\n').slice(0, 5000)
-        out.push({ id: `c${out.length}`, store, line, pointer: leaves[0]!.pointer, text: body })
+        if (store.kind === 'cc-history' && (!session || !historyBelongs(entry, session))) continue
+        for (const leaf of stringLeaves(entry)) {
+          if (editable(leaf.pointer) && meaningfulLeaf(leaf.pointer, leaf.value)) {
+            add({ store, line, pointer: leaf.pointer, text: leaf.value })
+          }
+        }
       }
+      if (file.torn.size) throw new Error('候选文件含有无法解析的记录，未发送')
     } else {
-      const re = /.*(?:\r?\n|$)/g
-      let match: RegExpExecArray | null
-      while ((match = re.exec(text)) !== null) {
-        const raw = match[0]
-        if (!raw) break
-        const line = raw.replace(/\r?\n$/, '')
-        if (line.trim()) out.push({ id: `c${out.length}`, store, text: line.slice(0, 2000), absoluteStart: match.index })
+      for (const match of text.matchAll(/[^\n]+/g)) {
+        add({ store, text: match[0].replace(/\r$/, ''), absoluteStart: match.index })
       }
     }
-    if (out.length > 4000) break
   }
   return out
 }
@@ -211,7 +198,7 @@ export function buildCandidates(stores: StoreRef[]): SemanticCandidate[] {
 function meaningfulLeaf(pointer: string, value: string): boolean {
   if (value.trim().length < 4) return false
   if (/\/(?:type|role|id|uuid|sessionId|cwd|version|timestamp|hash|model|provider)$/.test(pointer)) return false
-  return /(?:text|thinking|content|message|lastPrompt|aiTitle|title|summary|rawOutput|arguments|output)/i.test(pointer)
+  return /(?:text|thinking|content|message|lastPrompt|display|aiTitle|title|summary|rawOutput|arguments|output)/i.test(pointer)
 }
 
 export function toHits(semantic: SemanticHit[]): Hit[] {
@@ -222,4 +209,36 @@ export function toHits(semantic: SemanticHit[]): Hit[] {
     confidence: h.confidence,
     reason: h.reason,
   }))
+}
+
+/** Coalesce overlapping matches on the same leaf, preserving all independent edits. */
+export function mergeHits(base: Hit[], extra: Hit[]): Hit[] {
+  const grouped = new Map<string, Hit[]>()
+  const result: Hit[] = []
+  for (const hit of [...base, ...extra]) {
+    const loc = hit.locator
+    if (loc.start === undefined || loc.end === undefined) {
+      result.push(hit)
+      continue
+    }
+    const key = JSON.stringify([hit.store.path, loc.line, loc.pointer])
+    const list = grouped.get(key) ?? []
+    list.push(hit)
+    grouped.set(key, list)
+  }
+  for (const list of grouped.values()) {
+    list.sort((a, b) => a.locator.start! - b.locator.start!)
+    let prev: Hit | undefined
+    for (const hit of list) {
+      if (prev && prev.locator.end! > hit.locator.start!) {
+        prev.locator.end = Math.max(prev.locator.end!, hit.locator.end!)
+        prev.how = 'semantic'
+        delete prev.excerpt
+      } else {
+        prev = { ...hit, locator: { ...hit.locator } }
+        result.push(prev)
+      }
+    }
+  }
+  return result
 }

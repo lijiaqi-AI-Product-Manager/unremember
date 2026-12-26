@@ -9,9 +9,13 @@ npm ci
 npm test
 npm run typecheck
 npm run build
+npm run coverage
+mkdir release
+npm pack --ignore-scripts --pack-destination release
+npm run smoke -- release
 ```
 
-Requirements: Node.js 22.19+.
+Use Node.js 22.19+ on the 22.x line or 24+.
 
 ## Rules
 
