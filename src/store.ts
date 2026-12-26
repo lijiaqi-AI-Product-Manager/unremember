@@ -1,5 +1,5 @@
 // unremember's own state under ~/.unremember: plans, backups, pending requests and a journal.
-// None of it holds the forgotten text except backups (undo) and a 0600 pending request (skill input).
+// Local metadata may contain sensitive paths. Keep the whole state directory private.
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto'
 import {
   appendFileSync,
@@ -16,7 +16,7 @@ import {
 import { join, resolve } from 'node:path'
 import { sha256, writeAtomic } from './fsx.js'
 import { dataHome } from './paths.js'
-import type { Plan, Platform, SessionRef, Target } from './types.js'
+import type { Plan, PlanOptions, Platform, SessionRef, Target } from './types.js'
 
 import { createBackup, prepareRestore, readBackup, type BackupManifest } from './backups.js'
 export type { BackupManifest }
@@ -36,6 +36,8 @@ export interface PendingRequest {
   createdAt: number
   /** Literal target variants; stored 0600 under pending/, never in a plan. */
   target: Target
+  options?: PlanOptions
+  fileHash?: string
 }
 
 export class Store {
@@ -179,9 +181,14 @@ export class Store {
   }
 
   /** A skill writes this while the session is still live; resume consumes it. */
-  savePending(request: PendingRequest) {
+  savePending(request: PendingRequest, replace = false) {
     const file = this.pendingFile(request.sessionId)
-    mkdirSync(join(this.dir, 'pending'), { recursive: true })
+    if (existsSync(file)) {
+      const previous = this.loadPending(request.sessionId)
+      if (previous?.platform !== request.platform) throw new Error('同名待办属于其他平台')
+      if (!replace) throw new Error('已有待办，如需替换请加 --yes')
+    }
+    mkdirSync(join(this.dir, 'pending'), { recursive: true, mode: 0o700 })
     const plain = Buffer.from(JSON.stringify(request, null, 1), 'utf8')
     const passphrase = encryptionPassphrase()
     if (passphrase) {
@@ -208,7 +215,13 @@ export class Store {
   }
 
   loadPending(sessionId: string): PendingRequest | undefined {
-    return readPendingFile(this.pendingFile(sessionId))
+    const p = readPendingFile(this.pendingFile(sessionId))
+    if (p && (p.sessionId !== sessionId || p.v !== 1 || !p.target)) throw new Error('待办标识或版本不匹配')
+    return p
+  }
+
+  checkPending(request: PendingRequest) {
+    if (JSON.stringify(this.loadPending(request.sessionId)) !== JSON.stringify(request)) throw new Error('待办已变更，请重新核对')
   }
 
   removePending(sessionId: string) {
@@ -240,9 +253,11 @@ function encryptionPassphrase(): string | undefined {
   const file = process.env.UNREMEMBER_ENCRYPTION_KEY_FILE?.trim()
   if (!file) return undefined
   try {
-    return readFileSync(file, 'utf8').trim() || undefined
+    const key = readFileSync(file, 'utf8').trim()
+    if (!key) throw new Error('empty key')
+    return key
   } catch {
-    throw new Error('UNREMEMBER_ENCRYPTION_KEY_FILE 不可读')
+    throw new Error('UNREMEMBER_ENCRYPTION_KEY_FILE 为空或不可读')
   }
 }
 

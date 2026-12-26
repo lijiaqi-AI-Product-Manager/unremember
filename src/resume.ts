@@ -1,69 +1,52 @@
-import { spawnSync } from 'node:child_process'
 import { applyPlan } from './apply.js'
-import { buildPlan, formatPlan } from './plan.js'
+import { buildPlan } from './plan.js'
 import { ClaudeAdapter } from './claude.js'
 import { DshAdapter } from './dsh.js'
+import { sha256 } from './fsx.js'
+import { formatReport, planReport } from './report.js'
+import { childEnvironment, runAgent } from './runner.js'
 import type { Store } from './store.js'
 import type { SessionRef } from './types.js'
 
-export async function resumeSession(session: SessionRef, opts: { yes?: boolean; store: Store }): Promise<number> {
-  const pending = opts.store.loadPending(session.sessionId) ?? opts.store.listPending().find((p) => p.sessionId === session.sessionId)
-  if (!pending) {
-    console.error(`没有待办遗忘请求 ${session.sessionId}。skill 应先把请求写到 ~/.unremember/pending/。`)
-    return 1
+export interface ResumeOptions {
+  store: Store
+  yes?: boolean
+  semantic?: boolean
+  launch?: boolean
+  json?: boolean
+}
+
+export async function resumeSession(session: SessionRef, opts: ResumeOptions): Promise<number> {
+  const pending = opts.store.loadPending(session.sessionId)
+  if (!pending) throw new Error('没有与此会话对应的待办请求')
+  if (pending.platform !== session.platform || (pending.fileHash && pending.fileHash !== sha256(session.file))) {
+    throw new Error('待办不属于当前平台或文件')
   }
+  const semantic = !!pending.options?.semantic || !!pending.target.about
+  if (semantic && (!opts.semantic || !opts.yes)) throw new Error('语义待办会发送目标和候选，请显式确认 --semantic --yes')
+  if (opts.launch && (!opts.yes || opts.json)) throw new Error('启动交互会话需要 --yes 且不可与 --json 同用')
   const adapter = session.platform === 'claude-code' ? new ClaudeAdapter() : new DshAdapter()
-  const semantic = Boolean(pending.target.about && !pending.target.text?.length && !pending.target.messageIds?.length)
-  const { draft } = await adapter.plan(session, pending.target, { scope: 'turn', semantic })
+  const { draft } = await adapter.plan(session, pending.target, { ...pending.options, semantic })
   const plan = buildPlan(opts.store, draft, pending.target)
+  const report = planReport(plan)
+  if (!opts.yes || report.status !== 'planned') {
+    console.log(opts.json ? JSON.stringify({ ...report, saved: false, applied: false }) : formatReport(report))
+    return 1
+  }
+  opts.store.checkPending(pending)
   opts.store.savePlan(plan)
-  if (!opts.yes) {
-    console.log(formatPlan(plan))
-    console.log('\n确认执行请加 --yes；执行后会恢复会话。')
-    return 1
-  }
-  if (plan.blockers.length) {
-    console.error(`计划有 blockers，拒绝执行：\n  ${plan.blockers.join('\n  ')}`)
-    return 1
-  }
   applyPlan(plan, opts.store)
+  opts.store.checkPending(pending)
   opts.store.removePending(session.sessionId)
-  console.log(`已完成遗忘 ${plan.id}。`)
-  if (session.platform === 'claude-code') {
-    const command = process.env.CLAUDE_BIN || 'claude'
-    const r = spawnSync(command, ['--resume', session.sessionId], {
-      cwd: session.cwd ?? session.projectDir ?? process.cwd(),
-      env: process.env,
-      stdio: 'inherit',
-      shell: process.platform === 'win32',
-    })
-    return r.status ?? 1
-  }
-  const template = process.env.UNREMEMBER_DSH_RESUME_CMD?.trim()
-  if (template) {
-    const cwd = session.cwd ?? process.cwd()
-    const command = renderDshResume(template, session.sessionId, cwd)
-    console.log(`dsh 恢复：${command}`)
-    const r = spawnSync(command, {
-      cwd,
-      env: { ...process.env, UNREMEMBER_SESSION_ID: session.sessionId, UNREMEMBER_SESSION_CWD: cwd },
-      stdio: 'inherit',
-      shell: true,
-    })
-    return r.status ?? 1
-  }
-  console.log(`dsh 的恢复命令：dsh --profile ${process.env.DSH_PROFILE || 'web'} --session-id ${session.sessionId}`)
-  console.log('提示：设置 UNREMEMBER_DSH_RESUME_CMD 可让 resume 直接执行你的 dsh 启动器；支持 {sessionId} / {cwd} 占位符。')
-  return 0
-}
-
-export function renderDshResume(template: string, sessionId: string, cwd: string): string {
-  return template
-    .replaceAll('{sessionId}', shellQuote(sessionId))
-    .replaceAll('{cwd}', shellQuote(cwd))
-}
-
-function shellQuote(value: string): string {
-  if (process.platform === 'win32') return `"${value.replace(/"/g, '""').replace(/%/g, '%%')}"`
-  return `'${value.replace(/'/g, `'\\''`)}'`
+  console.log(opts.json ? JSON.stringify({ ...report, saved: true, applied: true }) : '已执行计划 ' + plan.id + '，可用 rollback 预览恢复')
+  if (!opts.launch) return 0
+  const claude = session.platform === 'claude-code'
+  const command = claude ? process.env.CLAUDE_BIN || 'claude' : process.env.DSH_BIN || 'dsh'
+  const args = claude ? ['--resume', session.sessionId] : ['--profile', process.env.DSH_PROFILE || 'web', '--session-id', session.sessionId]
+  const r = runAgent(command, args, {
+    cwd: session.cwd ?? session.projectDir ?? process.cwd(),
+    encoding: 'utf8', env: childEnvironment(), stdio: 'inherit',
+  })
+  if (r.error) throw new Error('计划已执行，但启动器无法运行。请单独重新打开会话')
+  return r.status ?? 1
 }
