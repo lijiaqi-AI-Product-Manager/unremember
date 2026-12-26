@@ -16,8 +16,11 @@ A prompt can reappear in an answer, an automatic summary, project memory or a ca
 
 Use Node.js 22.19+ on the 22.x line or Node.js 24+. Commands below use a fictional marker. Never put a real credential in shell history. If a credential has been exposed, rotate it separately.
 
+The command installs the versioned GitHub release directly. Check that `unremember --version` prints `2.0.0`. You can verify the archive against [SHA256SUMS](https://github.com/lijiaqi-AI-Product-Manager/unremember/releases/download/v2.0.0/SHA256SUMS) on the same release.
+
 ```sh
-npm install -g unremember@2
+npm install --global --ignore-scripts https://github.com/lijiaqi-AI-Product-Manager/unremember/releases/download/v2.0.0/unremember-2.0.0.tgz
+unremember --version
 unremember doctor
 unremember sessions
 unremember plan last --text "demo-marker-7429" --scope span --stores session --no-save
