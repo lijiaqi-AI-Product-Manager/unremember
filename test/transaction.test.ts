@@ -150,3 +150,32 @@ describe('multi-file transactions', () => {
     store.lockWriter('other-plan')()
   })
 })
+
+describe('tracked rollback', () => {
+  it('preserves changes made after a successful apply', () => {
+    const { plan, store, path, apply } = sample()
+    apply()
+    writeFileSync(path, 'newer notes')
+    expect(() => store.restore(plan.id)).toThrow(/执行后/)
+    expect(readFileSync(path, 'utf8')).toBe('newer notes')
+  })
+
+  it('checks the after hash and supports idempotent recovery', () => {
+    const { plan, store, path, original, apply } = sample()
+    apply()
+    expect(store.inspectBackup(plan.id)).toMatchObject({ changes: 1, untracked: 0 })
+    store.restore(plan.id)
+    expect(store.inspectBackup(plan.id)).toMatchObject({ changes: 0 })
+    expect(store.restore(plan.id).mismatched).toEqual([])
+    expect(readFileSync(path, 'utf8')).toBe(original)
+  })
+
+  it('never replaces a recreated deleted note', () => {
+    const { plan, store, path, apply } = sample()
+    plan.ops = [{ op: 'delete-file', store: plan.ops[0]!.store, reason: 'fixture' }]
+    apply()
+    writeFileSync(path, 'recreated')
+    expect(() => store.restore(plan.id)).toThrow(/执行后/)
+    expect(readFileSync(path, 'utf8')).toBe('recreated')
+  })
+})

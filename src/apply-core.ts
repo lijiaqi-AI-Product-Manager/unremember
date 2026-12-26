@@ -74,7 +74,7 @@ export function applyPlanWithLive(plan: Plan, store: Store, probe: LiveProbe, st
   const touched = new Map<string, string | null>()
   try {
     const edits = preflight(plan, probe, stores)
-    const manifest = store.backup(plan.id, edits.map(e => e.path))
+    const manifest = store.backup(plan.id, edits.map(e => e.path), Date.now(), new Map(edits.map(e => [e.path, e.after])))
     const copies = new Map(manifest.files.map(f => [f.path, f.sha256]))
     for (const edit of edits) {
       if (copies.get(edit.path) !== edit.before) throw new Error('备份内容与计划不符，未写入')

@@ -110,3 +110,52 @@ describe('Store backups', () => {
     expect(store.listBackups()).toEqual([])
   })
 })
+
+describe('recovery validation', () => {
+  function fixture() {
+    const work = tmp()
+    const store = new Store(tmp())
+    const a = join(work, 'first.md')
+    const b = join(work, 'last.md')
+    const id = store.newPlanId()
+    writeFileSync(a, 'first')
+    writeFileSync(b, 'last')
+    store.backup(id, [a, b])
+    writeFileSync(a, 'changed')
+    writeFileSync(b, 'new')
+    return { store, a, b, id, backup: join(store.dir, 'backups', id) }
+  }
+
+  it('checks the last copy before replacing the first file', () => {
+    const { store, id, a, b, backup } = fixture()
+    writeFileSync(join(backup, 'files', '1'), 'broken')
+    expect(() => store.restore(id)).toThrow(/校验失败/)
+    expect(readFileSync(a, 'utf8')).toBe('changed')
+    expect(readFileSync(b, 'utf8')).toBe('new')
+  })
+
+  it('inspects an old backup without rewriting files', () => {
+    const { store, id, a } = fixture()
+    expect(store.inspectBackup(id)).toEqual({ files: 2, changes: 2, encrypted: false, untracked: 2 })
+    expect(readFileSync(a, 'utf8')).toBe('changed')
+  })
+
+  it('refuses an inconsistent manifest identity or copy index', () => {
+    const { store, id, a, backup } = fixture()
+    const manifest = store.readManifest(id)!
+    writeFileSync(join(backup, 'manifest.json'), JSON.stringify({ ...manifest, planId: 'different' }))
+    expect(() => store.restore(id)).toThrow(/清单/)
+    manifest.files[1]!.copy = manifest.files[0]!.copy
+    writeFileSync(join(backup, 'manifest.json'), JSON.stringify(manifest))
+    expect(() => store.inspectBackup(id)).toThrow(/记录无效/)
+    expect(readFileSync(a, 'utf8')).toBe('changed')
+  })
+
+  it('keeps a failed backup invisible and permits retry with the same ID', () => {
+    const store = new Store(tmp())
+    const id = store.newPlanId()
+    expect(() => store.backup(id, [tmp()])).toThrow()
+    expect(store.listBackups()).toEqual([])
+    expect(store.backup(id, []).files).toEqual([])
+  })
+})

@@ -23,10 +23,11 @@ export function assertHash(file: string, expected: string | null) {
 }
 
 /** Write to a temp file and rename over the target so no reader sees half a file. */
-export function writeAtomic(file: string, data: string | Buffer, check?: () => void) {
-  mkdirSync(dirname(file), { recursive: true })
+export function writeAtomic(file: string, data: string | Buffer, check?: () => void, restoreMode?: number) {
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+  assertRegularFile(file, true)
   const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`
-  const mode = existsSync(file) ? statSync(file).mode & 0o777 : 0o600
+  const mode = restoreMode ?? (existsSync(file) ? statSync(file).mode & 0o777 : 0o600)
   try {
     writeFileSync(tmp, data, { mode, flag: 'wx', flush: true })
     try { chmodSync(tmp, mode) } catch {}
