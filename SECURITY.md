@@ -23,8 +23,12 @@ It does **not** protect against:
 - a malicious local process with read access to your home directory
 - semantic paraphrases that do not contain the literal target
 
-Semantic mode sends target/canary text and candidate excerpts to the endpoint you configure; it is opt-in. The backup directory and the pending skill request contain the original text by design. Set `UNREMEMBER_ENCRYPTION_KEY` (or `UNREMEMBER_ENCRYPTION_KEY_FILE`) to encrypt new backups and pending files with AES-256-GCM; losing the key makes rollback impossible. Use `unremember purge-backups` after verifying, and protect `~/.unremember` like any other sensitive local data.
+The default verification command reads local content. Launching a client requires the explicit agent option. A client may send session context to its provider and incur charges. Use artificial markers and temporary test sessions for that option. Semantic mode sends targets and candidate excerpts to a configured service. The judge can also send responses. Check the destination and authorization before using either service.
+
+Keep the complete state directory private. JSON summaries omit paths and literal targets, but local plans contain paths, identifiers, hashes and changes. These can be sensitive even without an explicit target. Backups and pending requests hold original data. Set `UNREMEMBER_ENCRYPTION_KEY_FILE` or `UNREMEMBER_ENCRYPTION_KEY` to encrypt newly created backup payloads and pending files using AES-256-GCM. This leaves manifest metadata readable. Losing the key prevents recovery. File modes on Unix do not configure Windows ACLs.
+
+Use only trusted local plans and backups. Stop the client before changing files. The tool checks each source, verifies the backup and checks again immediately before replacement. Multiple replacements do not form one filesystem transaction. A power outage or another local writer can still interrupt the operation. Preserve current files and backups if recovery stops. A later change blocks tracked rollback. Older backups cannot prove that the destination was left untouched.
 
 ## Scope
 
-The current release supports Claude Code transcripts and dsh session v4. Unknown formats are refused rather than guessed at.
+The current release supports Claude Code transcripts and dsh session v4. Unknown matching event types and malformed log records block writes. A zero content count covers the selected stores and literal matches only.

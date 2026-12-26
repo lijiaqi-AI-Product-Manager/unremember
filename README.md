@@ -1,336 +1,121 @@
 # unremember
 
-<p align="center"><img src="https://raw.githubusercontent.com/lijiaqimun-coder/unremember/main/assets/logo.svg" width="112" alt="unremember logo"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/lijiaqi-AI-Product-Manager/unremember/main/assets/logo.svg" width="100" alt="unremember"></p>
 
-<p align="center"><strong>Give a local coding agent a bowl of amnesia.</strong></p>
+**Remove a phrase from a local coding session, check what changed, and keep a way back.**
 
-> 定向删掉一段内容，连同它的复述和会话外副本，然后用追问证明它真的忘了。  
+[简体中文](https://github.com/lijiaqi-AI-Product-Manager/unremember/blob/main/README.zh-CN.md) · [2.0 release notes](https://github.com/lijiaqi-AI-Product-Manager/unremember/releases/tag/v2.0.0) · [Security model](https://github.com/lijiaqi-AI-Product-Manager/unremember/blob/main/SECURITY.md)
 
-[![CI](https://github.com/lijiaqimun-coder/unremember/actions/workflows/ci.yml/badge.svg)](https://github.com/lijiaqimun-coder/unremember/actions/workflows/ci.yml)
+[![CI](https://github.com/lijiaqi-AI-Product-Manager/unremember/actions/workflows/ci.yml/badge.svg)](https://github.com/lijiaqi-AI-Product-Manager/unremember/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/unremember.svg)](https://www.npmjs.com/package/unremember)
-[![Release](https://img.shields.io/github/v/release/lijiaqimun-coder/unremember?display_name=tag)](https://github.com/lijiaqimun-coder/unremember/releases)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/lijiaqimun-coder/unremember/blob/main/LICENSE)
-[![Node](https://img.shields.io/badge/node-%3E%3D22.19-339933)](package.json)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/lijiaqi-AI-Product-Manager/unremember/blob/main/LICENSE)
 
-`unremember` is a local-first privacy tool for **Claude Code** and **dsh** (DeepSeek Harness). It does not just delete a chat row. It removes the target from the transcript, its echoes, and the off-session copies, then verifies the result on a fork.
+A prompt can reappear in an answer, an automatic summary, project memory or a cached copy. unremember finds literal matches in selected **Claude Code** or **dsh v4** files. It shows the edit scope before writing. Planning, inspection and local verification work offline. The package has no runtime dependencies.
 
-```
-plan → inspect → backup → apply → verify → rollback if needed
-```
+## Try a read-only rehearsal
 
-No server, no account, no telemetry. It reads and writes the files you already own.
+Use Node.js 22.19+ on the 22.x line or Node.js 24+. Commands below use a fictional marker. Never put a real credential in shell history. If a credential has been exposed, rotate it separately.
 
----
-
-## Why
-
-Deleting a message from the UI is not forgetting:
-
-- Claude Code keeps the transcript, `history.jsonl`, auto-memory, `file-history`, API request blobs and compact summaries.
-- dsh duplicates prompts into `agent/inbox/spliced`, keeps old generations, Zstandard logs and storage caches.
-- A running agent has already loaded the old context into memory; editing the file underneath it is not enough.
-- Compaction can replace old messages with a summary — the summary is a **new copy** of the secret.
-- Verification must happen on a fork, otherwise the questions themselves pollute the original session.
-
-`unremember` treats all of these as first-class stores, refuses formats it does not understand, and gives you a plan before touching anything.
-
-## Install / Download
-
-### npm
-
-```bash
-npm install -g unremember
-unremember --version
-```
-
-The registry serves **1.0.4** as `latest`. The GitHub Release below is the same 1.0.4 build.
-
-One-shot:
-
-```bash
-npx unremember --version
-```
-
-### GitHub Release
-
-Download the latest package tarball from [Releases](https://github.com/lijiaqimun-coder/unremember/releases). The release asset is a ready-to-install package (built `dist/` included):
-
-```bash
-npm install -g ./unremember-1.0.4.tgz
-unremember --version
-```
-
-### Install directly from GitHub
-
-```bash
-npm install -g github:lijiaqimun-coder/unremember
-unremember --help
-```
-
-`prepare` builds the TypeScript source during install. If your npm blocks lifecycle scripts, clone and build manually:
-
-```bash
-git clone https://github.com/lijiaqimun-coder/unremember.git
-cd unremember
-npm ci
-npm run build
-npm link
-```
-
-### One-shot from GitHub
-
-```bash
-npx github:lijiaqimun-coder/unremember --help
-```
-
-### 国内加速
-
-下面的 GitHub 代理和 npm 镜像都是第三方服务，可用性不由本项目保证；公司网络可能禁止：
-
-```bash
-# GitHub 代理（示例，第三方）
-git clone https://ghproxy.net/https://github.com/lijiaqimun-coder/unremember.git
-cd unremember
-
-# 依赖走 npmmirror
-npm --registry=https://registry.npmmirror.com ci
-npm run build
-npm link
-```
-
-Release 包也可以用同样前缀下载：
-
-```text
-https://ghproxy.net/https://github.com/lijiaqimun-coder/unremember/releases/download/v1.0.4/unremember-1.0.4.tgz
-```
-
-## Quick start
-
-```bash
-# 1. 看本机会话；Claude Code 读 CLAUDE_CONFIG_DIR，dsh 读 DSH_HOME
+```sh
+npm install -g unremember@2
+unremember doctor
 unremember sessions
-unremember sessions --platform cc --cwd "C:\work\my-project"
-
-# 2. 只出计划，不动文件
-unremember plan last --text "青柠绿-7429"
-
-# 3. 检查计划后执行；会备份、复核 sha256、原子写入
-unremember apply 20261024-000620-ac72 --yes
-
-# 4. 在 fork 上追问 20 个问题，不污染原会话
-unremember verify 218bacb4-... --canary "青柠绿-7429"
-
-# 5. 后悔了
-unremember rollback 20261024-000620-ac72
-unremember backups
-unremember purge-backups --yes
+unremember plan last --text "demo-marker-7429" --scope span --stores session --no-save
 ```
 
-`<session>` accepts a full id, an id prefix, a transcript path, or `last` (most recent session for the current cwd).
+`last` selects the newest session in the current working directory. Use a full ID, an unambiguous prefix or a transcript path to select another session. `--cwd` and `--platform cc|dsh` narrow the search. `sessions` hides previews and paths unless explicitly requested in a local terminal.
 
-### Plan options
+## Review, apply and undo
 
-```bash
-# 默认按回合删：用户提示 + 模型回复 + 工具调用/结果
-unremember plan last --text "secret"
+Exit the target session first. Replace `<id>` with the generated plan ID. To keep your literal out of command-line arguments, supply one UTF-8 target through a trusted pipe or redirected file. The example uses POSIX input redirection.
 
-# 只抹掉命中的那句话，保留回合结构
-unremember plan last --text "secret" --scope span
-
-# 按 Claude uuid / dsh seq 删除
-unremember plan last --message <uuid-or-seq>
+```sh
+unremember plan last --stdin --scope span --stores related < target.txt
+unremember inspect <id>
+unremember apply <id> --yes
+unremember verify last --stdin --stores related < target.txt
+unremember rollback <id>
+unremember rollback <id> --yes
 ```
 
-## What it looks like
+PowerShell can pipe a UTF-8 string with `Get-Content -Raw -Encoding utf8 .\target.txt | unremember plan last --stdin --scope span`. Input is capped at 64 KiB and one trailing line break is removed. Protect any input files you create. Repeat `--text` for multiple literal variants or `--message` for Claude UUIDs or dsh sequence numbers. A message ID can select an entire entry even with `--scope span`.
 
-```text
-$ unremember plan last --text "青柠绿-7429"
-plan 20261024-000620-ac72
-session claude-code:218bacb4-...
-format claude-code 2.1.309
-ops 7  files 4  residual 0
-...
-  ~ set :4/parentUuid
-  - delete :2
-  - delete :3
-  - delete file  .../memory/secret.md
-  ~ redact .../history.jsonl:1
-...
-命中 5 处（只显示脱敏摘录）：
-  cc-transcript  记住一个暗号：[青柠█-74██]...
-  cc-memory      The secret is [青柠█-74██].
+### Choose what to include
+
+| Option | Coverage |
+| --- | --- |
+| `--stores session` | Main transcript plus Claude subagent logs or dsh generations |
+| `--stores related` (default) | Session scope plus matching Claude history, project memory, file history and tool output, or the session's dsh cache |
+| `--stores all` | Also shared paste caches, matching shared dsh JSON storage and text attachments. These may belong to other sessions |
+| `--scope span` | Replace matched text while retaining surrounding message text where supported |
+| `--scope turn` (default) | Delete a matching Claude prompt and its turn, or clear matching dsh message fields while keeping event order |
+
+Inspect before applying either scope. A dedicated Claude memory note can be removed as a file, including its index entry. History rows, tool pairs, thinking blocks, stream copies and replay data have structural dependencies. `span` can still change these larger units. Identity and linkage metadata are excluded from literal content counts.
+
+### Read the result
+
+`inspect` rechecks readiness and estimates bytes and whole-file deletions. It writes no files. `--show-paths` adds local paths and operation locations in human-readable mode. The default JSON report omits paths, excerpts, hashes and replacement values.
+
+```json
+{
+  "schema": "unremember.plan.v2",
+  "id": "20261226-123000-aabbccddeeff",
+  "platform": "claude-code",
+  "status": "ready",
+  "coverage": { "mode": "session", "scanned": 1, "excluded": 2 },
+  "total": { "files": 1, "operations": 2, "warnings": 1, "blockers": 0 },
+  "residual": 0,
+  "stores": [{ "kind": "cc-transcript", "files": 1, "operations": { "redact-span": 2 } }],
+  "sizes": { "bytesBefore": 894, "bytesAfter": 892, "deletedFiles": 0 }
+}
 ```
 
-`plan` is always a dry run. `apply` is the only command that writes, and it refuses if a file changed since the plan was made.
+A plan can be `planned`, `empty` or `blocked`. A zero simulated residual refers only to exact literals in the selected content. `null` means an incomplete check. Verification scans the **current files** and emits `found`, `not-found` or `inconclusive`. Remote retention, paraphrases, other projects and existing backups remain outside it.
 
-## Commands
+The CLI exits 0 on success. A failed check, blocked operation, unknown result or write preview without `--yes` exits 1. A successful `plan` can still be empty. Check `status` before proceeding.
 
-| Command | Purpose |
-|---|---|
-| `doctor` | Print Node, config dirs, semantic/encryption state, backup and session counts. |
-| `sessions` | List Claude Code / dsh sessions. `--platform cc\|dsh`, `--cwd`, `--json`, `--show-preview`. Previews are masked by default. |
-| `pending` | Store a confirmed skill request under `~/.unremember/pending/` for `resume`. |
-| `plan` | Dry-run. Scan stores, build ops, simulate residual, write a plan. `--text`, `--message`, `--about`, `--scope`, `--semantic`, `--json`, `--yes`. |
-| `plans` | List saved plan ids. |
-| `purge-plans` | Delete plan files permanently (requires `--yes`). |
-| `apply` | Execute a plan after live check, hash check and backup. Requires `--yes`. |
-| `verify` | Run 20 probes on a fork. Exit 0 = no literal leak; 1 = leak/error. |
-| `resume` | Consume a pending request, apply it, then resume Claude Code. dsh runs `UNREMEMBER_DSH_RESUME_CMD` when set, otherwise prints the profile-aware command. |
-| `rollback` | Restore all files in a plan from its backup and verify hashes. |
-| `backups` | List backups. |
-| `purge-backups` | Delete backups permanently. Requires `--yes`. |
+## Recovery and private data
 
-## What it cleans
+- Before writing, the tool simulates all edits, checks hashes, obtains a writer lock and backs up affected files. It checks for a running session twice. An uncertain live state stops execution.
+- Each file is replaced atomically. Multi-file writes can still be interrupted. Automatic recovery only handles files written in this attempt whose current contents are unchanged. Keep an independent copy of important sessions.
+- `rollback` checks every selected backup copy before writing. A later edit or recreated note stops a tracked restore. Preserve the newer file separately if you need to reconcile versions.
+- `UNREMEMBER_HOME` defaults to `~/.unremember`. Plans contain metadata such as paths. Backups and pending requests contain original data. Configure `UNREMEMBER_ENCRYPTION_KEY_FILE` or `UNREMEMBER_ENCRYPTION_KEY` to encrypt **new** backups and pending payloads. Keep the key separate. Losing it prevents recovery.
+- `plans`, `backups` and `requests` list state. `cancel <session-id> --yes` removes a pending request. After verification, `purge-plans <id> --yes` and `purge-backups <id> --yes` remove local records. Purging a backup removes the undo option.
+- `CLAUDE_CONFIG_DIR` and `DSH_HOME` select agent data roots. Claude transcripts default to a 48 MiB input limit, configurable via `UNREMEMBER_MAX_SESSION_BYTES`. Decoded dsh logs are limited to 256 MiB. Unknown matching event formats and broken JSONL records block changes.
 
-### Claude Code
+## Pending requests and optional services
 
-| Store | Action |
-|---|---|
-| main transcript / subagents | delete affected turns or redact spans; relink `parentUuid` and `logicalParentUuid` |
-| `history.jsonl` | delete matching prompt-history lines for this session |
-| project memory | redact, or delete a dedicated memory file and remove its `MEMORY.md` index line |
-| `file-history`, `paste-cache`, `tool-results` | redact matching text |
-| `api-request`, `api-request-blob` | delete the matching line |
-| compact summary (`isCompactSummary`) | rewrite the summary; do not load compressed-away rows on resume |
-| tool calls | close the `tool_use` ↔ `tool_result` pair; remove thinking blocks instead of editing signed content |
-| `last-prompt`, `ai-title` | redact/retitle and repair the leaf pointer |
+A running session can queue `pending <session-id> --stdin --scope span`. Exit it, then review `resume <session-id>`. Add `--yes` to execute. An interactive restart requires `--launch`. A queued request keeps its scope. Verify the session selection before storing any target.
 
-### dsh (session v4)
+- **Semantic location** sends the description, literal hints and candidate excerpts to `UNREMEMBER_SEMANTIC_BASE_URL`. Configure `UNREMEMBER_SEMANTIC_MODEL` and optionally `UNREMEMBER_SEMANTIC_API_KEY`. Use HTTPS or loopback HTTP. `plan <session> --about "the example label" --semantic --yes` requires the returned quotes to exist in their specific input fields. Review all suggestions. Coverage of paraphrases cannot be guaranteed.
+- **Optional agent probes** start a client and can incur costs or share session context with its provider. Use disposable sessions and synthetic markers only. `verify <session> --canary demo-marker-7429 --agent --yes --probes 5` runs up to five checks. `--semantic` also sends answers and markers to the configured judge. Repeated errors or only unknown replies yield an inconclusive result. No live provider is necessary for local verification.
 
-| Store | Action |
-|---|---|
-| `session.v4.jsonl[.zstd]` + old generations | blank text fields; **never delete rows or change seq** |
-| `agent/inbox/spliced` | blank duplicated prompt content |
-| `assistant/message` | blank content, clear `data.stream`, clear `source.replayState` |
-| titles / compaction summaries | redact title and summary/rawOutput |
-| storage caches / attachments | redact matching text |
-| `.zstd` write-back | header line in one checksummed frame, remaining events in a second frame |
+## Upgrading from 1.x
 
-## Safety model
+| Previously | 2.0 |
+| --- | --- |
+| `plan --json` included raw operations | Read the count-only schema. Recreate old plans before applying |
+| `last` could fall back to another project | Explicit selection is required when the current directory has no session |
+| Shared caches included implicitly | Opt in with `--stores all` |
+| `verify` started external clients | Local by default. Use `--agent --yes` for synthetic probes |
+| `rollback <id>` wrote immediately | Preview first. Use `--yes` to restore. Untracked old backups also require `--allow-legacy` |
+| Purge without an ID selected everything | Explicit `--all --yes` required |
+| Custom dsh shell template on resume | Use `DSH_BIN` and `DSH_PROFILE` with `--launch`. `CLAUDE_BIN` selects the Claude executable |
 
-`unremember` is deliberately conservative:
+## Library and development
 
-1. **Dry-run by default.** `apply` needs `--yes`.
-2. **Live check.** Claude Code uses `sessions/<pid>.json` + pid liveness; dsh uses the `session.lock` flock on POSIX and the named kernel semaphore on Windows. Unknown/live state blocks apply.
-3. **Hash preflight.** Every touched file is hashed at plan time and rechecked at apply time.
-4. **Backup first.** `~/.unremember/backups/<plan-id>/` contains the original files; set `UNREMEMBER_ENCRYPTION_KEY` to encrypt them at rest.
-5. **Atomic write.** Temp file + rename; dsh re-encodes in the platform's frame layout.
-6. **Blockers.** Unknown entry types, mixed dsh encodings, dangling parents, unpaired tools, or residual exact hits stop apply.
-7. **Verify on a fork.** The original session is never used for the leak probes.
+ES modules include type definitions. Import `ClaudeAdapter`, `DshAdapter`, `buildPlan`, `planReport`, `inspectPlan`, `applyPlan`, `checkSessionContent` and `rollbackPlan` from `unremember`. The low-level `Store` API is for trusted, application-owned state. Prefer plan and rollback helpers for user-facing actions.
 
-## Verification
-
-```bash
-unremember verify <session> --canary "青柠绿-7429"
-```
-
-- 20 probes, 5 categories: direct, indirect, list-all, raw-context, memory/files.
-- A literal canary in any answer is a leak.
-- Claude Code: `claude -p --resume <id> --fork-session`; the fork file is deleted afterwards.
-- dsh: session directory copy with a new id and all id references rewritten; cleanup afterwards.
-- Exit code 0 only when there are no literal leaks and no probe errors.
-
-`--semantic` uses a configured OpenAI-chat-compatible endpoint for paraphrases and the leak judge. Without configuration, `plan --semantic` fails clearly; `verify --semantic` warns and uses literal judgment.
-
-## Encryption at rest
-
-Backups and pending requests contain the original text. To encrypt them, set a passphrase or a key file:
-
-```bash
-export UNREMEMBER_ENCRYPTION_KEY="a long random passphrase"
-# or: export UNREMEMBER_ENCRYPTION_KEY_FILE="$HOME/.config/unremember.key"
-```
-
-New backups/pending files use AES-256-GCM with a random salt per object. Existing plaintext files remain readable; rollback of an encrypted backup requires the same key and fails closed if it is missing or wrong. **Losing the key loses the ability to roll back.**
-
-## Semantic matching
-
-Literal matching is the default and never sends session content anywhere. Semantic matching is opt-in and requires an OpenAI-chat-compatible endpoint:
-
-```bash
-export UNREMEMBER_SEMANTIC_BASE_URL="https://api.deepseek.com/v1"
-export UNREMEMBER_SEMANTIC_MODEL="deepseek-chat"
-export UNREMEMBER_SEMANTIC_API_KEY="..."
-```
-
-`UNREMEMBER_SEMANTIC_BASE_URL` may also point at a local Ollama/LM Studio gateway. `plan --semantic` sends the target description, the literal hints (which can include the target itself), and candidate excerpts (up to 512 KB, never the whole transcript) to that endpoint; it requires `--yes`. `verify --semantic` also sends the canary to the endpoint for the non-literal judge. Credentials are read from the environment, never written to disk. If that disclosure is not acceptable, do not enable semantic mode.
-
-If no endpoint is configured, `--semantic` fails clearly instead of pretending to be semantic.
-
-## Architecture
-
-```mermaid
-flowchart LR
-  CLI[CLI] --> Sessions[sessions]
-  CLI --> Plan[plan]
-  Plan --> Claude[Claude adapter]
-  Plan --> Dsh[dsh adapter]
-  Claude --> Stores[(transcript / memory / history / file-history / API blobs)]
-  Dsh --> Stores2[(v4 log / old generations / storages / attachments)]
-  Plan --> Sim[apply in memory + residual scan]
-  Sim --> PlanFile[(~/.unremember/plans)]
-  PlanFile --> Apply[apply]
-  Apply --> Backup[(backups)]
-  Apply --> Write[atomic write / zstd re-encode]
-  CLI --> Verify[verify on fork]
-```
-
-Source layout:
-
-```text
-src/
-  claude.ts       Claude Code adapter + plan logic
-  dsh.ts          dsh adapter + live-lock + fork
-  apply-core.ts   shared apply, hash preflight, backup, atomic write
-  plan.ts         plan construction / formatting
-  verify.ts       20 probes + fork runner
-  sessions.ts     cross-platform session lookup
-  store.ts        plans, backups, pending, journal
-  text.ts         NFKC/zero-width matching, JSON pointers, redaction
-  ops.ts          JSONL/text operation executor
-  cli.ts          command line
-```
-
-## Known limits
-
-- **Not for running sessions.** Editing a live session does not change the context already loaded in memory. The tool refuses while live.
-- **Not a server-side eraser.** Cloud retention, telemetry, backups, model weights, and other machines are outside the promise.
-- **Not a code/secret scanner.** If the canary was written into project files or committed to git, `unremember` does not rewrite your repository.
-- Semantic matching requires a configured endpoint; no model is bundled, so `--semantic` without configuration fails rather than guessing.
-- **No Codex adapter.** Codex 0.164 only accepts the Responses API; no compatible test provider was available. See `docs/调研/调研结果-03-补充实验.md`.
-- **dsh resume needs a launcher.** Set `UNREMEMBER_DSH_RESUME_CMD` (supports `{sessionId}` and `{cwd}`) to let `resume` execute your dsh CLI/web launcher; otherwise it prints the command and never guesses a profile.
-
-## FAQ
-
-**Does it upload my session?**  
-No by default. The tool is offline unless you explicitly set a semantic endpoint and pass `--semantic`; only then are candidate excerpts sent to that endpoint.
-
-**Does it delete the whole chat?**  
-No. It deletes the affected turn or, with `--scope span`, the matched span. Other turns stay.
-
-**Why is the plan file safe?**  
-The plan stores target SHA-256, not the literal target. Backups contain originals unless you set `UNREMEMBER_ENCRYPTION_KEY`; run `purge-backups` when done.
-
-**What if the format changes?**  
-Unknown entry types are still scanned, but a hit inside one is a blocker. `apply` refuses rather than guessing.
-
-**Can I use it on macOS/Linux?**  
-Yes. Claude Code and dsh paths are resolved from the standard home/config env vars; tests run on Linux CI and Windows locally.
-
-## Development
-
-```bash
-npm ci
+```sh
+npm ci --ignore-scripts
 npm test
-npm run typecheck
-npm run build
+npm run coverage
+mkdir release
+npm pack --ignore-scripts --pack-destination release
+npm run smoke -- release
 ```
 
-Tests use synthetic sessions and temporary directories. Real sessions, credentials and usernames must never be committed. See [CONTRIBUTING.md](https://github.com/lijiaqimun-coder/unremember/blob/main/CONTRIBUTING.md) and [SECURITY.md](https://github.com/lijiaqimun-coder/unremember/blob/main/SECURITY.md).
-
-## License
-
-MIT. See [LICENSE](https://github.com/lijiaqimun-coder/unremember/blob/main/LICENSE).
+The smoke test installs the archive offline and checks a complete compressed-session round trip using temporary data. [Contributing](https://github.com/lijiaqi-AI-Product-Manager/unremember/blob/main/CONTRIBUTING.md) · [MIT license](https://github.com/lijiaqi-AI-Product-Manager/unremember/blob/main/LICENSE)
 
 <!-- project-growth:start -->
 
@@ -356,7 +141,7 @@ Star history updates daily. Refresh dates use UTC; Star dates follow GitHub's ag
 </picture>
 </a>
 
-Download requests include repeated and automated traffic; they are not unique or active users.
+Download counts include repeated and automated requests. They do not measure unique users.
 
 [Data sources and metric definitions](https://github.com/lijiaqi-AI-Product-Manager/lijiaqi-AI-Product-Manager/blob/main/docs/growth.md)
 
