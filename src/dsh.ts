@@ -1,8 +1,9 @@
+import { beginScan, checkSession } from './scope.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { JsonlFile, encodeDshLog, readDshLog, sha256File } from './fsx.js'
+import { JsonlFile, encodeDshLog, readDshLog } from './fsx.js'
 import { applyToJsonl, applyToText } from './ops.js'
 import { applyPlanWithLive } from './apply-core.js'
 import { Store } from './store.js'
@@ -94,7 +95,7 @@ export class DshAdapter implements Adapter {
     const sessions = this.listSessions(options)
     if (query === 'last') {
       const cwd = options.cwd ? resolve(options.cwd) : resolve(process.cwd())
-      return sessions.find((s) => (s.cwd ?? s.projectDir) && resolve((s.cwd ?? s.projectDir)!) === cwd) ?? sessions[0]
+      return sessions.find((s) => (s.cwd ?? s.projectDir) && resolve((s.cwd ?? s.projectDir)!) === cwd)
     }
     const absolute = resolve(query)
     try {
@@ -103,8 +104,9 @@ export class DshAdapter implements Adapter {
         if (info) return info
       }
     } catch {}
-    const exact = sessions.find((s) => s.sessionId === query)
-    if (exact) return exact
+    const exact = sessions.filter(s => s.sessionId === query)
+    if (exact.length > 1) throw new Error('会话 id 不唯一，请指定路径')
+    if (exact.length === 1) return exact[0]
     const prefixed = sessions.filter((s) => s.sessionId.startsWith(query))
     if (prefixed.length === 1) return prefixed[0]
     if (prefixed.length > 1) throw new Error(`会话 id 前缀 "${query}" 不唯一`)
@@ -137,6 +139,7 @@ export class DshAdapter implements Adapter {
   }
 
   stores(session: SessionRef): StoreRef[] {
+    checkSession(session)
     const out: StoreRef[] = [{ kind: 'dsh-session', path: session.file }]
     for (const file of this.filesInDir(this.sessionDir(session))) {
       if (file !== session.file) out.push({ kind: 'dsh-session-old-gen', path: file })
@@ -162,9 +165,13 @@ export class DshAdapter implements Adapter {
     const targetTexts = [...new Set(target.text ?? [])]
     if (targetTexts.some(t => !t.trim() || !findSpans(t, [t]).length)) throw new Error('目标文本不能为空或只含不可见字符')
     const match = compileMatcher(targetTexts)
-    const seqs = new Set((target.messageIds ?? []).map((s) => Number(s)).filter((n) => Number.isInteger(n)))
+    const seqs = new Set((target.messageIds ?? []).map(s => {
+      if (!/^(0|[1-9]\d*)$/.test(s) || !Number.isSafeInteger(Number(s))) throw new Error('seq 必须是非负安全整数')
+      return Number(s)
+    }))
+    const missing = new Set(seqs)
     if (!targetTexts.length && !seqs.size && !(options.semantic && target.about)) throw new Error('没有目标文本、seq 或 --about --semantic')
-    const stores = this.stores(session)
+    const { stores, coverage, warnings, verify } = beginScan(session, this.stores(session), options)
     const generationFiles = this.filesInDir(this.sessionDir(session))
     const hasPlain = generationFiles.some((f) => f.endsWith('.jsonl'))
     const hasZstd = generationFiles.some((f) => f.endsWith('.zstd'))
@@ -180,6 +187,7 @@ export class DshAdapter implements Adapter {
           if (!event) continue
           const seq = asObject(event)?.seq
           if (typeof seq === 'number' && seqs.has(seq)) {
+            missing.delete(seq)
             hits.push({ store, locator: { line }, how: 'dependency', confidence: 1, excerpt: `[seq ${seq}]`, reason: 'explicit seq' })
           }
           if (!targetTexts.length) continue
@@ -216,7 +224,7 @@ export class DshAdapter implements Adapter {
     }
 
     const first = this.readFile(session.file)
-    if (seqs.size && !hits.some((h) => h.reason === 'explicit seq')) throw new Error('在会话里找不到指定的 seq')
+    if (missing.size) throw new Error('在会话里找不到指定的 seq')
     const fingerprint = this.fingerprint(first, hits)
     const blockers: string[] = [...parseBlockers]
     if (hasPlain && hasZstd) blockers.push('同一 dsh session 同时存在 .jsonl 与 .jsonl.zstd（混合编码），拒绝执行')
@@ -236,15 +244,11 @@ export class DshAdapter implements Adapter {
         ops.push(...this.textOps(store, storeHits))
       }
     }
-    const touched = [...new Set(ops.filter((o) => o.op !== 'delete-file').map((o) => o.store.path))]
-    const deleted = [...new Set(ops.filter((o) => o.op === 'delete-file').map((o) => o.store.path))]
-    const files = [...touched, ...deleted]
-      .map((path) => ({ path, sha256Before: sha256File(path) }))
-      .filter((f, i, a) => a.findIndex((x) => x.path === f.path) === i)
     const residualHits = this.residual(ops, stores, targetTexts)
+    const files = verify(ops)
     if (residualHits > 0) blockers.push(`模拟执行后仍残留 ${residualHits} 处精确命中`)
     return {
-      draft: { session, fingerprint, ops, files, warnings: [], blockers: [...new Set(blockers)], residualHits },
+      draft: { session, fingerprint, ops, files, coverage, warnings, blockers: [...new Set(blockers)], residualHits },
       hits,
     }
   }

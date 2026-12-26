@@ -2,6 +2,7 @@ import { readFileSync, unlinkSync } from 'node:fs'
 import { isJsonlKind, validatePlan } from './contract.js'
 import { applyToJsonl, applyToText } from './ops.js'
 import { assertHash, assertRegularFile, decodeDshLog, decodeUtf8, encodeDshLog, JsonlFile, sha256, writeAtomic } from './fsx.js'
+import { selectStores } from './scope.js'
 import { Store } from './store.js'
 import type { LiveState, Op, Plan, SessionRef, StoreRef } from './types.js'
 
@@ -59,7 +60,7 @@ const renderLater = (read: () => Buffer, path: string, ops: Op[]) => () => trans
 
 /** Read-only. Validate every source and simulate all file edits before opening a backup. */
 export function preflight(plan: Plan, probe: LiveProbe, stores: StoreRef[]): Prepared[] {
-  const groups = validatePlan(plan, stores)
+  const groups = validatePlan(plan, selectStores(plan.session, stores, plan.coverage?.mode ?? 'all'))
   assertIdle(plan.session, probe)
   let remaining = 32 * 1024 * 1024
   return plan.files.map(f => {

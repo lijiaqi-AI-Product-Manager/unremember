@@ -102,6 +102,7 @@ export interface Plan {
   ops: Op[]
   /** Every file the ops touch, as it was when planned; apply refuses if any changed. */
   files: Array<{ path: string; sha256Before: string | null }>
+  coverage?: { mode: 'related' | 'session' | 'all'; scanned: number; excluded: number }
   warnings: string[]
   /** Reasons apply must refuse, e.g. a hit inside an entry type we don't understand. */
   blockers: string[]
@@ -112,6 +113,7 @@ export interface Plan {
 export type PlanDraft = Omit<Plan, 'v' | 'id' | 'createdAt' | 'targetSha256'>
 
 export interface PlanOptions {
+  stores?: 'related' | 'session' | 'all'
   semantic?: boolean
   /** 'turn' deletes every turn whose prompt mentions the target; 'span' only cuts the matched text. */
   scope?: 'turn' | 'span'

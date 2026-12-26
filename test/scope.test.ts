@@ -1,0 +1,86 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { afterEach, expect, it, vi } from 'vitest'
+import { ClaudeAdapter } from '../src/claude.js'
+import { DshAdapter } from '../src/dsh.js'
+import { beginScan } from '../src/scope.js'
+import { findSession } from '../src/sessions.js'
+
+const roots: string[] = []
+afterEach(() => {
+  vi.unstubAllEnvs()
+  for (const d of roots.splice(0)) rmSync(d, { recursive: true, force: true })
+})
+
+function basic() {
+  const dir = mkdtempSync(join(tmpdir(), 'unremember-scope-'))
+  roots.push(dir)
+  const cc = join(dir, 'cc')
+  const dsh = join(dir, 'dsh')
+  vi.stubEnv('CLAUDE_CONFIG_DIR', cc)
+  vi.stubEnv('DSH_HOME', dsh)
+  const project = join(cc, 'projects', 'example')
+  const cache = join(cc, 'paste-cache')
+  const id = 'session-123'
+  const other = join(dsh, 'sessions', 'example', id)
+  for (const folder of [join(project, 'memory'), cache, other]) mkdirSync(folder, { recursive: true })
+  const file = join(project, id + '.jsonl')
+  writeFileSync(file, JSON.stringify({ type: 'user', sessionId: id, uuid: 'u', cwd: dir, message: { role: 'user', content: 'keep token keep' } }) + '\n')
+  const dshFile = join(other, 'session.v4.jsonl')
+  writeFileSync(dshFile, [{ type: 'session', version: 4, id, cwd: dir }, { type: 'user/message', seq: 0, data: { text: 'token' } }].map(e => JSON.stringify(e)).join('\n') + '\n')
+  writeFileSync(join(cache, 'item.txt'), 'token')
+  writeFileSync(join(project, 'memory', 'n.md'), 'unrelated\ntoken')
+  writeFileSync(join(cc, 'history.jsonl'), [
+    { sessionId: 'different', display: 'token' }, { display: 'token' }, { cwd: dir, display: 'token' },
+  ].map(x => JSON.stringify(x)).join('\n') + '\n')
+  const adapter = new ClaudeAdapter(cc)
+  const session = adapter.listSessions()[0]!
+  return { adapter, session, cc, dsh, id, file, dir, dshFile }
+}
+
+it('keeps unowned history and shared paste data outside the default scope', async () => {
+  const { adapter, session } = basic()
+  const { draft } = await adapter.plan(session, { text: ['token'] })
+  expect(draft.coverage).toEqual({ mode: 'related', scanned: 3, excluded: 1 })
+  expect(draft.ops.filter(o => o.store.kind === 'cc-history')).toEqual([expect.objectContaining({ line: 2 })])
+  expect(draft.ops.some(o => o.store.kind === 'cc-paste-cache')).toBe(false)
+  expect(draft.residualHits).toBe(0)
+})
+it('keeps session-only operations out of memory and global history', async () => {
+  const { adapter, session } = basic()
+  const { draft } = await adapter.plan(session, { text: ['token'] }, { stores: 'session' })
+  expect(draft.files.map(f => f.path)).toEqual([session.file])
+  expect(draft.coverage?.excluded).toBe(3)
+})
+it('includes shared copies only with explicit selection', async () => {
+  const { adapter, session } = basic()
+  const { draft } = await adapter.plan(session, { text: ['token'] }, { stores: 'all' })
+  expect(draft.ops.some(o => o.store.kind === 'cc-paste-cache')).toBe(true)
+  expect(draft.warnings).toHaveLength(1)
+})
+it('will not assume a different working directory for last', () => {
+  const { dir } = basic()
+  expect(() => findSession('last', { cwd: join(dir, 'empty') })).toThrow(/目录/)
+  expect(findSession('last', { cwd: dir }).session.cwd).toBe(dir)
+})
+it('asks for a platform when session IDs or prefixes collide', () => {
+  const { id } = basic()
+  for (const key of [id, id.slice(0, 7)]) expect(() => findSession(key)).toThrow(/platform/)
+  expect(findSession(id, { platform: 'dsh' }).session.platform).toBe('dsh')
+})
+it('recognizes an explicit DSH transcript by its header', () => {
+  const { dshFile } = basic()
+  expect(findSession(dshFile).session.platform).toBe('dsh')
+})
+it('refuses a mismatch between scanned and final file hashes', () => {
+  const { adapter, session, file } = basic()
+  const { verify } = beginScan(session, adapter.stores(session), {})
+  writeFileSync(file, 'new data')
+  expect(() => verify([])).toThrow(/扫描期间/)
+})
+it.each([['0', '999'], ['0', 'NaN'], ['-1'], ['0.5']])('requires all explicit sequence numbers to resolve, starting with %s', async (...ids) => {
+  const { dsh } = basic()
+  const adapter = new DshAdapter(dsh)
+  await expect(adapter.plan(adapter.listSessions()[0]!, { messageIds: ids })).rejects.toThrow(/seq/)
+})
