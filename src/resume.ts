@@ -13,6 +13,7 @@ export interface ResumeOptions {
   yes?: boolean
   semantic?: boolean
   launch?: boolean
+  preview?: boolean
   json?: boolean
 }
 
@@ -24,14 +25,15 @@ export async function resumeSession(session: SessionRef, opts: ResumeOptions): P
   }
   const semantic = !!pending.options?.semantic || !!pending.target.about
   if (semantic && (!opts.semantic || !opts.yes)) throw new Error('语义待办会发送目标和候选，请显式确认 --semantic --yes')
+  if (opts.preview && opts.launch) throw new Error('预览时不能启动客户端')
   if (opts.launch && (!opts.yes || opts.json)) throw new Error('启动交互会话需要 --yes 且不可与 --json 同用')
   const adapter = session.platform === 'claude-code' ? new ClaudeAdapter() : new DshAdapter()
   const { draft } = await adapter.plan(session, pending.target, { ...pending.options, semantic })
   const plan = buildPlan(opts.store, draft, pending.target)
   const report = planReport(plan)
-  if (!opts.yes || report.status !== 'planned') {
+  if (opts.preview || !opts.yes || report.status !== 'planned') {
     console.log(opts.json ? JSON.stringify({ ...report, saved: false, applied: false }) : formatReport(report))
-    return 1
+    return opts.preview && report.status !== 'blocked' ? 0 : 1
   }
   opts.store.checkPending(pending)
   opts.store.savePlan(plan)

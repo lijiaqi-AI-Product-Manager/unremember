@@ -15,7 +15,7 @@ const commands: Record<string, [number, string]> = {
   inspect: [1, 'show-paths max-files max-ops html'],
   apply: [1, 'yes show-paths max-files max-ops expect-review'],
   verify: [1, choose + ' canary stdin stdin-json probes timeout-ms agent semantic yes stores'],
-  resume: [1, choose + ' yes semantic launch'],
+  resume: [1, choose + ' yes semantic launch preview'],
   rollback: [1, 'yes allow-legacy'],
   backups: [0, ''],
   'purge-plans': [-1, 'yes all dry-run'],
@@ -42,7 +42,7 @@ export function parseCommand(argv: string[]) {
       'dry-run': { type: 'boolean' },
       'no-save': { type: 'boolean' }, 'allow-legacy': { type: 'boolean' },
       yes: { type: 'boolean' }, agent: { type: 'boolean' }, all: { type: 'boolean' },
-      launch: { type: 'boolean' }, version: { type: 'boolean', short: 'v' },
+      preview: { type: 'boolean' }, launch: { type: 'boolean' }, version: { type: 'boolean', short: 'v' },
       help: { type: 'boolean', short: 'h' },
     },
   })

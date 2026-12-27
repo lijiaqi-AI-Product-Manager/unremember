@@ -29,7 +29,7 @@ const USAGE = [
   '  unremember verify <会话> --canary <虚构标记> --agent --yes [--probes 1..20] [--timeout-ms 1..600000] [--semantic]',
   '  unremember pending <会话> --stdin [--scope span|turn] [--stores session|related|all]',
   '  unremember requests | cancel <会话id> --yes',
-  '  unremember resume <会话> [--yes] [--semantic] [--launch]',
+  '  unremember resume <会话> [--yes] [--semantic] [--preview|--launch]',
   '  unremember backups | rollback <计划> [--yes] [--allow-legacy]',
   '  unremember purge-plans <计划或 --all> --dry-run|--yes',
   '  unremember purge-backups <计划或 --all> --dry-run|--yes',
@@ -171,7 +171,7 @@ async function main(argv: string[]) {
     }
     case 'resume': {
       const { session } = findSession(query, selection)
-      return resumeSession(session, { store, yes: v.yes, semantic: v.semantic, launch: v.launch, json: v.json })
+      return resumeSession(session, { store, yes: v.yes, semantic: v.semantic, launch: v.launch, preview: v.preview, json: v.json })
     }
     case 'rollback': {
       const r = rollbackPlan(query, store, { yes: v.yes, allowLegacy: v['allow-legacy'] })
