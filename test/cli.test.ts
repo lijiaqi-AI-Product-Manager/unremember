@@ -92,3 +92,13 @@ describe('packaged command entry point', () => {
     expect(existsSync(state)).toBe(false)
   }, 75_000)
 })
+
+it('accepts multiple private variants without passing them on argv', () => {
+  const { cli } = fixture()
+  const data = JSON.stringify(['elsewhere', marker])
+  expect(cli(['plan', 'sample', '--no-save', '--stdin-json'], 0, data).hits).toBe(1)
+  expect(cli(['verify', 'sample', '--stdin-json'], 1, data).verdict).toBe('found')
+  for (const input of ['{}', '[]', '[1]', '[""]', marker]) {
+    expect(cli(['pending', 'sample', '--stdin-json'], 1, input).status).toBe('error')
+  }
+}, 30_000)

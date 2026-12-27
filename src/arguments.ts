@@ -3,7 +3,7 @@ import { decodeUtf8 } from './fsx.js'
 import type { PlanOptions, Platform, Target } from './types.js'
 
 const choose = 'platform cwd'
-const plan = choose + ' text stdin message about semantic scope stores yes'
+const plan = choose + ' text stdin stdin-json message about semantic scope stores yes'
 const commands: Record<string, [number, string]> = {
   doctor: [0, 'show-paths'],
   sessions: [0, choose + ' show-preview show-paths'],
@@ -14,7 +14,7 @@ const commands: Record<string, [number, string]> = {
   plans: [0, ''],
   inspect: [1, 'show-paths'],
   apply: [1, 'yes show-paths'],
-  verify: [1, choose + ' canary stdin probes timeout-ms agent semantic yes stores'],
+  verify: [1, choose + ' canary stdin stdin-json probes timeout-ms agent semantic yes stores'],
   resume: [1, choose + ' yes semantic launch'],
   rollback: [1, 'yes allow-legacy'],
   backups: [0, ''],
@@ -33,6 +33,7 @@ export function parseCommand(argv: string[]) {
       probes: { type: 'string' }, 'timeout-ms': { type: 'string' },
       scope: { type: 'string' }, stores: { type: 'string' },
       semantic: { type: 'boolean' }, json: { type: 'boolean' }, stdin: { type: 'boolean' },
+      'stdin-json': { type: 'boolean' },
       'show-preview': { type: 'boolean' }, 'show-paths': { type: 'boolean' },
       'no-save': { type: 'boolean' }, 'allow-legacy': { type: 'boolean' },
       yes: { type: 'boolean' }, agent: { type: 'boolean' }, all: { type: 'boolean' },
@@ -74,7 +75,8 @@ export function parseCommand(argv: string[]) {
 
 export async function readTarget(values: ReturnType<typeof parseCommand>['values'], verify = false): Promise<Target> {
   const text = [...((verify ? values.canary : values.text) ?? [])]
-  if (values.stdin) {
+  if (values.stdin && values['stdin-json']) throw new Error('请选择一种标准输入格式')
+  if (values.stdin || values['stdin-json']) {
     if (process.stdin.isTTY) throw new Error('请通过管道或重定向向 --stdin 提供目标')
     const chunks: Buffer[] = []
     let bytes = 0
@@ -83,7 +85,15 @@ export async function readTarget(values: ReturnType<typeof parseCommand>['values
       if (bytes > 64 * 1024) throw new Error('标准输入不能超过 64 KiB')
       chunks.push(chunk)
     }
-    text.push(decodeUtf8(Buffer.concat(chunks)).replace(/\r?\n$/, ''))
+    const raw = decodeUtf8(Buffer.concat(chunks))
+    if (values['stdin-json']) {
+      let list: unknown
+      try { list = JSON.parse(raw) } catch { throw new Error('标准输入需要 JSON 字符串数组') }
+      if (!Array.isArray(list) || !list.length || list.length > 100 || list.some(v => typeof v !== 'string' || /[\uD800-\uDFFF]/u.test(v))) {
+        throw new Error('请提供 1 到 100 个有效字符串')
+      }
+      text.push(...list)
+    } else text.push(raw.replace(/\r?\n$/, ''))
   }
   if (text.some(t => !t.trim()) || values.message?.some(m => !m.trim())) throw new Error('目标文本和消息 id 不能为空')
   if (values.about !== undefined && (!values.semantic || !values.about.trim())) throw new Error('--about 需要非空描述与 --semantic')

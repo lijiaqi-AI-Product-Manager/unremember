@@ -35,6 +35,7 @@ const USAGE = [
   '',
   '会话可用 id、唯一前缀、日志路径或当前目录下的 last。计划和待办也支持重复的 --text、--message。',
   '默认 scope 为 turn，stores 为 related。--stores all 还会纳入共享缓存及附件。',
+  '--stdin-json 可代替 --stdin，一次传入 1 到 100 个目标组成的 JSON 字符串数组。',
   '--stdin 读取一个完整目标并去掉最后一个换行。--about <描述> 须配合 --semantic。',
   '语义定位和代理探针会向配置的服务发送数据，启动前须明确 --yes。默认 verify 只在本机检查。',
 ].join('\n')
