@@ -126,11 +126,13 @@ export class Store {
   listPlans(): string[] {
     const root = join(this.dir, 'plans')
     if (!existsSync(root)) return []
-    return readdirSync(root).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)).sort()
+    return readdirSync(root, { withFileTypes: true }).filter(f => f.isFile() && f.name.endsWith('.json'))
+      .map(f => f.name.slice(0, -5)).filter(safeSegment).sort()
   }
 
   purgePlan(id: string) {
-    rmSync(this.planFile(id), { force: true })
+    const release = this.lockWriter(id)
+    try { rmSync(this.planFile(id), { force: true }) } finally { release() }
   }
 
   backup(planId: string, paths: string[], now = Date.now(), after?: ReadonlyMap<string, string | null>, session?: SessionRef): BackupManifest {

@@ -249,3 +249,19 @@ it('reports plaintext backup retention independently of the current key', () => 
   vi.stubEnv('UNREMEMBER_ENCRYPTION_KEY', 'later')
   expect(store.backupSummary()).toEqual({ total: 1, files: 1, plaintext: 1, legacy: 1 })
 })
+
+it('prevents purge while another operation is writing', async () => {
+  const { adapter, session, dir } = basic()
+  const store = new Store(dir)
+  const { draft } = await adapter.plan(session, { text: ['token'] })
+  const plan = buildPlan(store, draft, { text: ['token'] })
+  store.savePlan(plan)
+  mkdirSync(join(dir, 'plans', 'folder.json'))
+  const release = store.lockWriter('other')
+  try {
+    expect(() => store.purgePlan(plan.id)).toThrow()
+    expect(store.listPlans()).toEqual([plan.id])
+  } finally { release() }
+  store.purgePlan(plan.id)
+  expect(store.listPlans()).toEqual([])
+})
