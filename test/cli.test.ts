@@ -174,3 +174,10 @@ it('returns focused machine help without opening state', () => {
   expect(result.usage).not.toContain('purge-backups')
   expect(existsSync(state)).toBe(false)
 }, 12_000)
+
+it('does not echo an unknown option containing pasted text', () => {
+  const r = spawnSync(process.execPath, [resolve('dist/guard.js'), 'plan', '--' + marker], { encoding: 'utf8' })
+  expect(r.status).toBe(1)
+  expect(r.stderr).not.toContain(marker)
+  expect(r.stderr).toContain('--help')
+}, 12_000)

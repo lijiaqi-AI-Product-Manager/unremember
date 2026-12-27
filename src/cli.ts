@@ -41,7 +41,7 @@ const USAGE = [
   '语义定位和代理探针会向配置的服务发送数据，启动前须明确 --yes。默认 verify 只在本机检查。',
 ].join('\n')
 
-const display = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+const display = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g, ' ')
 
 async function main(argv: string[]) {
   const { command, query, values: v, options, selection } = parseCommand(argv)
@@ -235,6 +235,7 @@ try {
   process.exitCode = await main(process.argv.slice(2))
 } catch (error) {
   if (process.argv.includes('--json')) console.log(JSON.stringify({ schema: 'unremember.error.v2', status: 'error', code: 'request_failed', ...recovery(error) }))
+  else if ((error as NodeJS.ErrnoException)?.code?.startsWith('ERR_PARSE_ARGS')) console.error('无法解析参数，请用 --help 核对命令和选项')
   else console.error(display(error instanceof Error ? error.message : '执行失败'))
   process.exitCode = 1
 }
