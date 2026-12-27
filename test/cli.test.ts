@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, utimesSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -109,4 +109,14 @@ it('filters by UTC update date and bounds recent sessions', () => {
   expect(cli(['sessions', '--since', '2999-01-01'])).toEqual([])
   expect(cli(['sessions', '--since', '2025-02-29'], 1).status).toBe('error')
   expect(cli(['sessions', '--limit=0'], 1).status).toBe('error')
+}, 20_000)
+
+it('does not guess which of two equally recent sessions the user intended', () => {
+  const { cli, file, original } = fixture()
+  const peer = file.replace('sample.jsonl', 'another.jsonl')
+  writeFileSync(peer, original.replace('sample', 'another'))
+  for (const path of [peer, file]) utimesSync(path, 1760000000, 1760000000)
+  expect(cli(['sessions']).map((s: any) => s.sessionId)).toEqual(['another', 'sample'])
+  expect(cli(['plan', 'last', '--stdin'], 1).status).toBe('error')
+  expect(cli(['plan', 'another', '--stdin', '--no-save']).hits).toBeGreaterThan(0)
 }, 20_000)
