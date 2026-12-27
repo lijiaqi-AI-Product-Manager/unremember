@@ -1,8 +1,22 @@
+import type { StoreKind, Op } from './types.js'
 import { icons, credit } from './icons.js'
 import type { planReport } from './report.js'
 
 type Summary = ReturnType<typeof planReport>
 const count = (n: unknown) => Number.isSafeInteger(n) && Number(n) >= 0 ? String(n) : '—'
+
+const kinds: Record<StoreKind, string> = {
+  'cc-transcript': '会话日志', 'cc-subagent': '子代理日志', 'cc-history': '历史记录', 'cc-memory': '项目记忆',
+  'cc-memory-index': '记忆索引', 'cc-file-history': '历史文件', 'cc-paste-cache': '粘贴缓存', 'cc-tool-result': '工具输出',
+  'dsh-session': '当前会话', 'dsh-session-old-gen': '早期会话版本', 'dsh-storage': '本地存储', 'dsh-attachment': '附件',
+}
+const actions: Record<Op['op'], string> = {
+  'delete-entry': '删除整条', 'delete-line': '删除整行', 'delete-file': '删除整个文件', 'redact-span': '遮盖选段',
+  'blank-field': '清空字段', 'set-field': '更新字段', 'remove-element': '移除元素', relink: '更新关联',
+}
+function known(labels: Record<string, string>, key: string) {
+  return typeof key === 'string' && Object.hasOwn(labels, key) ? labels[key] : '其他'
+}
 
 const style = `
 *{box-sizing:border-box}
@@ -24,6 +38,12 @@ footer svg{flex:none}footer{flex-wrap:nowrap}
 h3{display:flex;gap:10px;align-items:center;font-size:17px;margin:0 0 10px}
 .bar{height:12px;margin:14px 0;background:#e3ebec;border-radius:12px;overflow:hidden}
 .bar div{height:100%;background:#00836e}
+details{margin-top:20px;border-top:1px solid #dae7e7;break-inside:avoid}
+summary{cursor:pointer;padding:12px 0;font-weight:650;color:#006553;line-height:1.5}
+summary:focus-visible{outline:3px solid #007766;outline-offset:3px}
+summary span{float:right;font-weight:500;color:#49656b}
+ul{padding-left:20px;margin:0 0 12px}
+li{padding:4px 0}
 footer{margin-top:32px;font-size:14px;color:#49656b}
 @media(max-width:600px){dl{grid-template-columns:1fr 1fr}h1{margin-top:32px}}
 `
@@ -38,6 +58,8 @@ export function reviewHtml(r: Summary, saved = false) {
   const percent = c && count(c.scanned) !== '—' && count(c.excluded) !== '—' ? 100 * c.scanned / (c.scanned + c.excluded || 1) : 0
   const coverage = `<div class="band"><h3>${icons.list}${range}</h3>${c ? `<div class="bar" aria-hidden="true"><div style="width:${percent}%"></div></div>
     <p>已扫描 ${count(c.scanned)} 个文件，未纳入 ${count(c.excluded)} 个文件。${c.excluded ? '未纳入的文件仍可能保留目标。' : '范围仅限已识别的本地存储。'}</p>` : '无法判断旧计划的覆盖范围。'}</div>`
+  const stores = r.stores.map(g => `<details><summary>${known(kinds, g.kind)}<span>${count(g.files)} 个文件</span></summary>
+    <ul>${Object.entries(g.operations).map(([k, n]) => `<li>${known(actions, k)} × ${count(n)}</li>`).join('')}</ul></details>`).join('')
   const metrics = [['涉及文件', r.total.files], ['计划操作', r.total.operations], ['提醒', r.total.warnings], ['阻断项', r.total.blockers]] as const
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
@@ -45,7 +67,7 @@ export function reviewHtml(r: Summary, saved = false) {
 <style>${style}</style></head><body><main>
 <header>${icons.lock}unremember <span>${label} · 本地预览</span></header>
 <h1>${title}</h1><p>${saved ? '计划已保存在本机' : '本次未保存计划'}。本报告只显示统计，生成时没有改写会话。</p>
-<section><h2>改动摘要</h2><dl>${metrics.map(([k, n]) => `<div><dt>${k}</dt><dd>${count(n)}</dd></div>`).join('')}</dl>${coverage}</section>
+<section><h2>改动摘要</h2><dl>${metrics.map(([k, n]) => `<div><dt>${k}</dt><dd>${count(n)}</dd></div>`).join('')}</dl>${coverage}${stores}</section>
 <footer>${icons.view}不含原文、路径或标识。只适用于本次检查的本地副本。</footer>
 </main>${credit}</body></html>`
 }
