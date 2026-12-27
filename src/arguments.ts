@@ -13,7 +13,7 @@ const commands: Record<string, [number, string]> = {
   plan: [1, plan + ' no-save show-paths'],
   plans: [0, ''],
   inspect: [1, 'show-paths max-files max-ops'],
-  apply: [1, 'yes show-paths max-files max-ops'],
+  apply: [1, 'yes show-paths max-files max-ops expect-review'],
   verify: [1, choose + ' canary stdin stdin-json probes timeout-ms agent semantic yes stores'],
   resume: [1, choose + ' yes semantic launch'],
   rollback: [1, 'yes allow-legacy'],
@@ -27,6 +27,7 @@ export function parseCommand(argv: string[]) {
     args: argv,
     allowPositionals: true, tokens: true,
     options: {
+      'expect-review': { type: 'string' },
       'max-files': { type: 'string' }, 'max-ops': { type: 'string' },
       since: { type: 'string' }, limit: { type: 'string' },
       platform: { type: 'string' }, cwd: { type: 'string' },

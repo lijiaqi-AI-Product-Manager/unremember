@@ -138,3 +138,13 @@ it('respects budgets before creating a backup', () => {
   expect(cli(['backups'])).toEqual([])
   expect(readFileSync(file, 'utf8')).toBe(original)
 }, 25_000)
+
+it('binds approval to the complete reviewed plan', () => {
+  const { cli, file, original } = fixture()
+  const { id } = cli(['plan', 'sample', '--stdin', '--scope=span'])
+  const { review } = cli(['inspect', id])
+  expect(review).toMatch(/^[0-9a-f]{64}$/)
+  expect(cli(['apply', id, '--expect-review=wrong', '--yes'], 1).status).toBe('error')
+  expect(readFileSync(file, 'utf8')).toBe(original)
+  expect(cli(['apply', id, '--expect-review', review, '--yes']).status).toBe('applied')
+}, 25_000)

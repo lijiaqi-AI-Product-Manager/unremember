@@ -23,7 +23,7 @@ const USAGE = [
   '  unremember plan <会话> --stdin [--scope span|turn] [--stores session|related|all] [--no-save]',
   '  unremember plans',
   '  unremember inspect <计划> [--show-paths] [--max-files N] [--max-ops N]',
-  '  unremember apply <计划> [--yes] [--max-files N] [--max-ops N]',
+  '  unremember apply <计划> [--yes] [--expect-review <指纹>] [--max-files N] [--max-ops N]',
   '  unremember verify <会话> --stdin [--stores session|related|all]',
   '  unremember verify <会话> --canary <虚构标记> --agent --yes [--probes 1..20] [--timeout-ms 1..600000] [--semantic]',
   '  unremember pending <会话> --stdin [--scope span|turn] [--stores session|related|all]',
@@ -131,6 +131,8 @@ async function main(argv: string[]) {
     case 'apply': {
       const plan = store.loadPlan(query)
       if (!plan) throw new Error('找不到计划')
+      const review = sha256(JSON.stringify(plan))
+      if (v['expect-review'] !== undefined && v['expect-review'] !== review) throw new Error('审批指纹不一致，请重新 inspect 核对')
       if (v['max-files'] !== undefined && plan.files.length > Number(v['max-files'])) throw new Error('超出 --max-files 限制，请缩小范围')
       if (v['max-ops'] !== undefined && plan.ops.length > Number(v['max-ops'])) throw new Error('超出 --max-ops 限制，请核对操作')
       if (command === 'apply' && v.yes) {
@@ -139,7 +141,7 @@ async function main(argv: string[]) {
         return 0
       }
       const report = inspectPlan(plan, store)
-      print(report, () => reportText(plan, report) + (command === 'apply' ? '\n尚未执行，确认请加 --yes' : ''))
+      print({ ...report, review }, () => reportText(plan, report) + '\n审批指纹 ' + review + (command === 'apply' ? '\n尚未执行，确认请加 --yes' : ''))
       return command === 'inspect' && report.status === 'ready' ? 0 : 1
     }
     case 'verify': {
