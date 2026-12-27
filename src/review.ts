@@ -49,6 +49,10 @@ aside.risk{background:#fff1dd;color:#783b08}
 aside h3{margin-bottom:6px}
 aside svg{flex:none}
 footer{margin-top:32px;font-size:14px;color:#49656b}
+@media print{body,section,aside,aside.risk{background:white;color:black}main{padding:0}
+h1{margin-top:20px}section{padding:0;border:0}aside{border:1px solid}
+details::details-content{display:block;content-visibility:visible}details>*{display:block}aside,.band,dl{break-inside:avoid}}
+@media(forced-colors:active){.bar{border:1px solid}.bar div{background:Highlight;forced-color-adjust:none}}
 @media(max-width:600px){dl{grid-template-columns:1fr 1fr}h1{margin-top:32px}}
 `
 
@@ -74,6 +78,7 @@ export function reviewHtml(r: Summary, saved = false) {
   const next = `<aside class="${risk ? 'risk' : ''}"><h3>${risk ? icons.care : icons.ok}${risk ? '需要特别核对' : '下一步'}</h3>
     ${risk ? `整文件删除 ${count(wholeFiles)}，整条或整行删除 ${count(wholeEntries)}，日志外文件 ${count(outsideSession)}。<br>` : ''}
     ${guidance}</aside>`
+  const sizes = r.sizes ? `<p>预计文件大小从 ${count(r.sizes.bytesBefore)} 字节变为 ${count(r.sizes.bytesAfter)} 字节，不含备份。</p>` : ''
   const metrics = [['涉及文件', r.total.files], ['计划操作', r.total.operations], ['提醒', r.total.warnings], ['阻断项', r.total.blockers]] as const
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
@@ -81,7 +86,7 @@ export function reviewHtml(r: Summary, saved = false) {
 <style>${style}</style></head><body><main>
 <header>${icons.lock}unremember <span>${label} · 本地预览</span></header>
 <h1>${title}</h1><p>${saved ? '计划已保存在本机' : '本次未保存计划'}。本报告只显示统计，生成时没有改写会话。</p>
-<section><h2>改动摘要</h2><dl>${metrics.map(([k, n]) => `<div><dt>${k}</dt><dd>${count(n)}</dd></div>`).join('')}</dl>${coverage}<p>模拟后正文残留 ${r.residual === null ? '未完成检查' : count(r.residual)}。</p>${stores}</section>
+<section><h2>改动摘要</h2><dl>${metrics.map(([k, n]) => `<div><dt>${k}</dt><dd>${count(n)}</dd></div>`).join('')}</dl>${coverage}<p>模拟后正文残留 ${r.residual === null ? '未完成检查' : count(r.residual)}。</p>${sizes}${stores}</section>
 ${next}<footer>${icons.view}不含原文、路径或标识。只适用于本次检查的本地副本。</footer>
 </main>${credit}</body></html>`
 }

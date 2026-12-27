@@ -214,6 +214,9 @@ it('never reflects free-form text into the offline preview', async () => {
   const html = reviewHtml(r)
   for (const s of [session.sessionId, r.id, dir, 'token', '<script>']) expect(html).not.toContain(s)
   expect(html).toContain('未保存计划')
+  const sizes = { bytesBefore: 800, bytesAfter: 410, deletedFiles: 0 }
+  expect(reviewHtml({ ...r, sizes })).toContain('800 字节变为 410 字节')
+  expect(html).toContain('@media print')
   expect(reviewHtml({ ...r, status: 'blocked' })).toContain('阻断原因')
   expect(reviewHtml({ ...r, status: 'empty' })).toContain('没有动作')
   expect(reviewHtml({ ...r, status: 'ready' }, true)).toContain('verify')
