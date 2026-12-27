@@ -35,11 +35,10 @@ export async function resumeSession(session: SessionRef, opts: ResumeOptions): P
     console.log(opts.json ? JSON.stringify({ ...report, saved: false, applied: false }) : formatReport(report))
     return opts.preview && report.status !== 'blocked' ? 0 : 1
   }
-  opts.store.checkPending(pending)
-  opts.store.savePlan(plan)
-  applyPlan(plan, opts.store)
-  opts.store.checkPending(pending)
-  opts.store.removePending(session.sessionId)
+  opts.store.completePending(pending, () => {
+    opts.store.savePlan(plan)
+    applyPlan(plan, opts.store)
+  })
   console.log(opts.json ? JSON.stringify({ ...report, saved: true, applied: true }) : '已执行计划 ' + plan.id + '，可用 rollback 预览恢复')
   if (!opts.launch) return 0
   const claude = session.platform === 'claude-code'

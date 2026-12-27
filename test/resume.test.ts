@@ -101,3 +101,16 @@ it('preview prevents writes and launch even with explicit yes', async () => {
   expect(store.loadPending(session.sessionId)).toEqual(request)
   expect(readFileSync(file, 'utf8')).toContain('marker')
 })
+
+it('serializes pending validation, apply and completion with cancel and replace', () => {
+  const { store, request } = fixture()
+  store.savePending(request)
+  store.completePending(request, () => {
+    expect(() => store.removePending(request.sessionId)).toThrow()
+    expect(() => store.savePending(request, true)).toThrow()
+  })
+  expect(store.loadPending(request.sessionId)).toBeUndefined()
+  store.savePending(request)
+  expect(() => store.completePending(request, () => { throw new Error('stop') })).toThrow(/stop/)
+  expect(store.loadPending(request.sessionId)).toEqual(request)
+})

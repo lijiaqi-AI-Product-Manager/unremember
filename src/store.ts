@@ -200,7 +200,16 @@ export class Store {
   }
 
   /** A skill writes this while the session is still live; resume consumes it. */
+  lockPending(sessionId: string) {
+    return this.lockPlan('request-' + sha256(sessionId))
+  }
+
   savePending(request: PendingRequest, replace = false) {
+    const release = this.lockPending(request.sessionId)
+    try { this.writePending(request, replace) } finally { release() }
+  }
+
+  private writePending(request: PendingRequest, replace: boolean) {
     const file = this.pendingFile(request.sessionId)
     if (existsSync(file)) {
       const previous = this.loadPending(request.sessionId)
@@ -243,8 +252,19 @@ export class Store {
     if (JSON.stringify(this.loadPending(request.sessionId)) !== JSON.stringify(request)) throw new Error('待办已变更，请重新核对')
   }
 
+  completePending(request: PendingRequest, apply: () => void) {
+    const release = this.lockPending(request.sessionId)
+    try {
+      this.checkPending(request)
+      apply()
+      this.checkPending(request)
+      rmSync(this.pendingFile(request.sessionId), { force: true })
+    } finally { release() }
+  }
+
   removePending(sessionId: string) {
-    rmSync(this.pendingFile(sessionId), { force: true })
+    const release = this.lockPending(sessionId)
+    try { rmSync(this.pendingFile(sessionId), { force: true }) } finally { release() }
   }
 
   pendingSummary() {
