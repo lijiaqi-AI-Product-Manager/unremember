@@ -69,6 +69,7 @@ jobs:
           cmp ./*.tgz fetched/*.tgz
 
   npm:
+    if: vars.NPM_AUTO_PUBLISH == 'true'
     needs: github
     permissions:
       contents: read
