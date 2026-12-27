@@ -12,8 +12,8 @@ const commands: Record<string, [number, string]> = {
   cancel: [1, 'yes'],
   plan: [1, plan + ' no-save show-paths'],
   plans: [0, ''],
-  inspect: [1, 'show-paths'],
-  apply: [1, 'yes show-paths'],
+  inspect: [1, 'show-paths max-files max-ops'],
+  apply: [1, 'yes show-paths max-files max-ops'],
   verify: [1, choose + ' canary stdin stdin-json probes timeout-ms agent semantic yes stores'],
   resume: [1, choose + ' yes semantic launch'],
   rollback: [1, 'yes allow-legacy'],
@@ -27,6 +27,7 @@ export function parseCommand(argv: string[]) {
     args: argv,
     allowPositionals: true, tokens: true,
     options: {
+      'max-files': { type: 'string' }, 'max-ops': { type: 'string' },
       since: { type: 'string' }, limit: { type: 'string' },
       platform: { type: 'string' }, cwd: { type: 'string' },
       text: { type: 'string', multiple: true }, message: { type: 'string', multiple: true },
@@ -76,6 +77,12 @@ export function parseCommand(argv: string[]) {
   }
   if (values.limit !== undefined && (!/^[1-9]\d*$/.test(values.limit) || Number(values.limit) > 10000)) {
     throw new Error('--limit 需要 1 至 10000 之间的整数')
+  }
+  for (const key of ['max-files', 'max-ops'] as const) {
+    const raw = values[key]
+    if (raw !== undefined && (!/^(0|[1-9]\d*)$/.test(raw) || !Number.isSafeInteger(Number(raw)))) {
+      throw new Error('--' + key + ' 需要非负整数')
+    }
   }
   const options: PlanOptions = { scope, stores, semantic: values.semantic }
   return { command, query, values, options, selection: { platform, cwd: values.cwd } }

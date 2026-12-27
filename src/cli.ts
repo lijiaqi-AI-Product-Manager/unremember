@@ -22,8 +22,8 @@ const USAGE = [
   '  unremember sessions [--platform cc|dsh] [--cwd <目录>] [--since YYYY-MM-DD] [--limit N] [--show-preview] [--show-paths]',
   '  unremember plan <会话> --stdin [--scope span|turn] [--stores session|related|all] [--no-save]',
   '  unremember plans',
-  '  unremember inspect <计划> [--show-paths]',
-  '  unremember apply <计划> [--yes]',
+  '  unremember inspect <计划> [--show-paths] [--max-files N] [--max-ops N]',
+  '  unremember apply <计划> [--yes] [--max-files N] [--max-ops N]',
   '  unremember verify <会话> --stdin [--stores session|related|all]',
   '  unremember verify <会话> --canary <虚构标记> --agent --yes [--probes 1..20] [--timeout-ms 1..600000] [--semantic]',
   '  unremember pending <会话> --stdin [--scope span|turn] [--stores session|related|all]',
@@ -131,6 +131,8 @@ async function main(argv: string[]) {
     case 'apply': {
       const plan = store.loadPlan(query)
       if (!plan) throw new Error('找不到计划')
+      if (v['max-files'] !== undefined && plan.files.length > Number(v['max-files'])) throw new Error('超出 --max-files 限制，请缩小范围')
+      if (v['max-ops'] !== undefined && plan.ops.length > Number(v['max-ops'])) throw new Error('超出 --max-ops 限制，请核对操作')
       if (command === 'apply' && v.yes) {
         applyPlan(plan, store)
         print({ ...planReport(plan), status: 'applied' }, '已执行 ' + plan.id + '。可用 unremember rollback ' + plan.id + ' 预览恢复。')

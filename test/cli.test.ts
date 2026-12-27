@@ -127,3 +127,14 @@ it('names the scope of a local verification and counts excluded stores', () => {
   expect(result.coverage).toMatchObject({ mode: 'session', scanned: result.checked, excluded: expect.any(Number) })
   expect(result.checked).toBeGreaterThan(0)
 }, 12_000)
+
+it('respects budgets before creating a backup', () => {
+  const { cli, file, original } = fixture()
+  const { id } = cli(['plan', 'sample', '--stdin', '--scope=span'])
+  expect(cli(['inspect', id, '--max-files=1', '--max-ops=1']).status).toBe('ready')
+  for (const option of ['--max-files=0', '--max-ops=0', '--max-ops=-1']) {
+    expect(cli(['apply', id, option, '--yes'], 1).status).toBe('error')
+  }
+  expect(cli(['backups'])).toEqual([])
+  expect(readFileSync(file, 'utf8')).toBe(original)
+}, 25_000)

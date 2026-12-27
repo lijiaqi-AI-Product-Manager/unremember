@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, utimesSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -64,7 +64,10 @@ it('includes shared copies only with explicit selection', async () => {
   expect(draft.warnings).toHaveLength(1)
 })
 it('will not assume a different working directory for last', () => {
-  const { dir } = basic()
+  const { dir, file, dshFile } = basic()
+  for (const path of [file, dshFile]) utimesSync(path, 1760000000, 1760000000)
+  expect(() => findSession('last', { cwd: dir })).toThrow(/platform/)
+  utimesSync(file, 1760000001, 1760000001)
   expect(() => findSession('last', { cwd: join(dir, 'empty') })).toThrow(/目录/)
   expect(findSession('last', { cwd: dir }).session.cwd).toBe(dir)
 })
