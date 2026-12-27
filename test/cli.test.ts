@@ -166,3 +166,11 @@ it('previews permanent deletion without mutating plans or backups', () => {
     expect(cli([type])).toHaveLength(1)
   }
 }, 30_000)
+
+it('returns focused machine help without opening state', () => {
+  const { cli, state } = fixture()
+  const result = cli(['inspect', '--help'])
+  expect(result.usage).toContain('inspect')
+  expect(result.usage).not.toContain('purge-backups')
+  expect(existsSync(state)).toBe(false)
+}, 12_000)

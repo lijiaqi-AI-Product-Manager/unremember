@@ -49,7 +49,14 @@ async function main(argv: string[]) {
     console.log(v.json ? JSON.stringify(object) : typeof human === 'string' ? human : human())
   }
   if (v.version) { print({ name: 'unremember', version: VERSION }, 'unremember ' + VERSION); return 0 }
-  if (v.help || !command) { console.log(USAGE); return v.help ? 0 : 1 }
+  if (v.help || !command) {
+    const lines = USAGE.split('\n')
+    const focus = command ? lines.filter(l => l.trimStart().startsWith('unremember ' + command + ' ') ||
+      l.trim() === 'unremember ' + command || (command === 'cancel' && l.includes(' | cancel '))) : []
+    const text = focus.length ? [lines[0], '', ...focus, '', ...lines.slice(-5)].join('\n') : USAGE
+    print({ schema: 'unremember.help.v1', usage: text }, text)
+    return v.help ? 0 : 1
+  }
   const store = new Store()
   const reportText = (plan: Plan, report: ReturnType<typeof planReport>) => {
     const lines = [formatReport(report)]
