@@ -6,7 +6,7 @@ const choose = 'platform cwd'
 const plan = choose + ' text stdin stdin-json message about semantic scope stores yes'
 const commands: Record<string, [number, string]> = {
   doctor: [0, 'show-paths'],
-  sessions: [0, choose + ' show-preview show-paths'],
+  sessions: [0, choose + ' show-preview show-paths since limit'],
   pending: [1, plan],
   requests: [0, ''],
   cancel: [1, 'yes'],
@@ -27,6 +27,7 @@ export function parseCommand(argv: string[]) {
     args: argv,
     allowPositionals: true, tokens: true,
     options: {
+      since: { type: 'string' }, limit: { type: 'string' },
       platform: { type: 'string' }, cwd: { type: 'string' },
       text: { type: 'string', multiple: true }, message: { type: 'string', multiple: true },
       about: { type: 'string' }, canary: { type: 'string', multiple: true },
@@ -69,6 +70,13 @@ export function parseCommand(argv: string[]) {
   if (scope !== 'turn' && scope !== 'span') throw new Error('--scope 只能是 turn 或 span')
   const stores = values.stores ?? 'related'
   if (stores !== 'session' && stores !== 'related' && stores !== 'all') throw new Error('--stores 只能是 session、related 或 all')
+  if (values.since !== undefined && (!/^\d{4}-\d\d-\d\d$/.test(values.since) ||
+      !Number.isFinite(Date.parse(values.since)) || new Date(values.since).toISOString().slice(0, 10) !== values.since)) {
+    throw new Error('--since 需要有效的 UTC 日期 YYYY-MM-DD')
+  }
+  if (values.limit !== undefined && (!/^[1-9]\d*$/.test(values.limit) || Number(values.limit) > 10000)) {
+    throw new Error('--limit 需要 1 至 10000 之间的整数')
+  }
   const options: PlanOptions = { scope, stores, semantic: values.semantic }
   return { command, query, values, options, selection: { platform, cwd: values.cwd } }
 }

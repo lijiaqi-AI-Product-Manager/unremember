@@ -102,3 +102,11 @@ it('accepts multiple private variants without passing them on argv', () => {
     expect(cli(['pending', 'sample', '--stdin-json'], 1, input).status).toBe('error')
   }
 }, 30_000)
+
+it('filters by UTC update date and bounds recent sessions', () => {
+  const { cli } = fixture()
+  expect(cli(['sessions', '--since', '2000-01-01', '--limit', '1'])).toHaveLength(1)
+  expect(cli(['sessions', '--since', '2999-01-01'])).toEqual([])
+  expect(cli(['sessions', '--since', '2025-02-29'], 1).status).toBe('error')
+  expect(cli(['sessions', '--limit=0'], 1).status).toBe('error')
+}, 20_000)

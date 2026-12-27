@@ -19,7 +19,7 @@ const USAGE = [
   '',
   '建议先查会话，再预演，最后执行。所有命令均支持 --json。',
   '  unremember doctor [--show-paths]',
-  '  unremember sessions [--platform cc|dsh] [--cwd <目录>] [--show-preview] [--show-paths]',
+  '  unremember sessions [--platform cc|dsh] [--cwd <目录>] [--since YYYY-MM-DD] [--limit N] [--show-preview] [--show-paths]',
   '  unremember plan <会话> --stdin [--scope span|turn] [--stores session|related|all] [--no-save]',
   '  unremember plans',
   '  unremember inspect <计划> [--show-paths]',
@@ -75,7 +75,10 @@ async function main(argv: string[]) {
       return 0
     }
     case 'sessions': {
+      const since = v.since ? Date.parse(v.since) : undefined
       const list = listSessions(selection)
+        .filter(s => since === undefined || (s.updatedAt ?? -Infinity) >= since)
+        .slice(0, v.limit ? Number(v.limit) : undefined)
       print(list.map(({ platform, sessionId, startedAt, updatedAt }) => ({ platform, sessionId, startedAt, updatedAt })), () =>
         list.map(s => [
           s.platform + '  ' + display(s.sessionId) + '  ' + (s.updatedAt ? new Date(s.updatedAt).toLocaleString() : ''),
