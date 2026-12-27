@@ -44,6 +44,10 @@ summary:focus-visible{outline:3px solid #007766;outline-offset:3px}
 summary span{float:right;font-weight:500;color:#49656b}
 ul{padding-left:20px;margin:0 0 12px}
 li{padding:4px 0}
+aside{background:#e3f3ee;color:#075647;padding:20px clamp(16px,3vw,30px);border-radius:16px;margin-top:20px}
+aside.risk{background:#fff1dd;color:#783b08}
+aside h3{margin-bottom:6px}
+aside svg{flex:none}
 footer{margin-top:32px;font-size:14px;color:#49656b}
 @media(max-width:600px){dl{grid-template-columns:1fr 1fr}h1{margin-top:32px}}
 `
@@ -60,6 +64,16 @@ export function reviewHtml(r: Summary, saved = false) {
     <p>已扫描 ${count(c.scanned)} 个文件，未纳入 ${count(c.excluded)} 个文件。${c.excluded ? '未纳入的文件仍可能保留目标。' : '范围仅限已识别的本地存储。'}</p>` : '无法判断旧计划的覆盖范围。'}</div>`
   const stores = r.stores.map(g => `<details><summary>${known(kinds, g.kind)}<span>${count(g.files)} 个文件</span></summary>
     <ul>${Object.entries(g.operations).map(([k, n]) => `<li>${known(actions, k)} × ${count(n)}</li>`).join('')}</ul></details>`).join('')
+  const { wholeFiles, wholeEntries, outsideSession } = r.impact
+  const risk = r.status === 'blocked' || wholeFiles || wholeEntries || outsideSession || r.impact.sharedScope
+  const guidance = r.status === 'blocked' ? '回到终端查看阻断原因，缩小目标或范围，重新预演。'
+    : r.status === 'empty' ? '请核对会话、目标和范围。没有动作不代表所有副本都已清理。'
+    : !saved ? '确认范围后，去掉 --no-save 生成本机计划。'
+    : r.status === 'ready' ? '请在终端核对计划与审批指纹。执行后用 verify 复查，保留备份直到确认结果。'
+    : '关闭会话后，使用 inspect 在本机检查文件状态和预计改动。'
+  const next = `<aside class="${risk ? 'risk' : ''}"><h3>${risk ? icons.care : icons.ok}${risk ? '需要特别核对' : '下一步'}</h3>
+    ${risk ? `整文件删除 ${count(wholeFiles)}，整条或整行删除 ${count(wholeEntries)}，日志外文件 ${count(outsideSession)}。<br>` : ''}
+    ${guidance}</aside>`
   const metrics = [['涉及文件', r.total.files], ['计划操作', r.total.operations], ['提醒', r.total.warnings], ['阻断项', r.total.blockers]] as const
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
@@ -67,7 +81,7 @@ export function reviewHtml(r: Summary, saved = false) {
 <style>${style}</style></head><body><main>
 <header>${icons.lock}unremember <span>${label} · 本地预览</span></header>
 <h1>${title}</h1><p>${saved ? '计划已保存在本机' : '本次未保存计划'}。本报告只显示统计，生成时没有改写会话。</p>
-<section><h2>改动摘要</h2><dl>${metrics.map(([k, n]) => `<div><dt>${k}</dt><dd>${count(n)}</dd></div>`).join('')}</dl>${coverage}${stores}</section>
-<footer>${icons.view}不含原文、路径或标识。只适用于本次检查的本地副本。</footer>
+<section><h2>改动摘要</h2><dl>${metrics.map(([k, n]) => `<div><dt>${k}</dt><dd>${count(n)}</dd></div>`).join('')}</dl>${coverage}<p>模拟后正文残留 ${r.residual === null ? '未完成检查' : count(r.residual)}。</p>${stores}</section>
+${next}<footer>${icons.view}不含原文、路径或标识。只适用于本次检查的本地副本。</footer>
 </main>${credit}</body></html>`
 }
