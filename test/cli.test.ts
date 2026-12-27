@@ -19,7 +19,7 @@ function fixture() {
   mkdirSync(project, { recursive: true })
   const file = join(project, 'sample.jsonl')
   const original = JSON.stringify({
-    type: 'user', uuid: 'example', sessionId: 'sample', cwd: root, message: { role: 'user', content: 'left ' + marker + ' right' },
+    type: 'user', uuid: 'example', sessionId: 'sample', cwd: root, message: { role: 'user', content: 'left-sentinel-X42 ' + marker + ' right-sentinel-Y61' },
   }) + '\r\n'
   writeFileSync(file, original)
   function cli(args: string[], status = 0, input = marker + '\r\n') {
@@ -181,3 +181,19 @@ it('does not echo an unknown option containing pasted text', () => {
   expect(r.stderr).not.toContain(marker)
   expect(r.stderr).toContain('--help')
 }, 12_000)
+
+it('exports private HTML without saving or combining unsafe display modes', () => {
+  const { cli, state, file, original } = fixture()
+  const args = ['plan', 'sample', '--stdin', '--html', '--no-save', '--scope=span']
+  expect(cli(args, 1).status).toBe('error')
+  const r = spawnSync(process.execPath, [resolve('dist/guard.js'), ...args], {
+    input: marker, encoding: 'utf8',
+    env: { ...process.env, CLAUDE_CONFIG_DIR: resolve(file, '../../..'), UNREMEMBER_HOME: state,
+      UNREMEMBER_USER_HOME: resolve(state, '..'), DSH_HOME: join(state, 'missing') },
+  })
+  expect(r.status).toBe(0)
+  expect(r.stdout).toContain('<!doctype html>')
+  for (const value of [marker, 'sample.jsonl', 'left-sentinel-X42', 'right-sentinel-Y61', file, state]) expect(r.stdout).not.toContain(value)
+  expect(existsSync(state)).toBe(false)
+  expect(readFileSync(file, 'utf8')).toBe(original)
+}, 20_000)
