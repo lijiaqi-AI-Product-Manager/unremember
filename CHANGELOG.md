@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.1.0 — 2026-12-27
+
+- Add private multi-target input, scoped verification, an offline HTML preview, command help and machine recovery hints.
+- Review exact plans with optional file and operation budgets. Serialize pending handoff and plan removal. Refuse ambiguous session recency and duplicate scalar flags.
+- Inventory retained copies and preview purges. Semantic resume now supports a separately authorized preview.
+- Version 2.0 plans remain readable. No migration runs at install time.
+
 ## v2.0.0 — 2026-12-26
 
 Preview how many files change, apply a reviewed plan, then check the selected local stores again. The default verification path runs offline. No live account is needed for the bundled smoke test.

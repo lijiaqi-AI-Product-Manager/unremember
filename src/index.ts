@@ -14,3 +14,4 @@ export { resumeSession } from './resume.js'
 export { applyToJsonl, applyToText } from './ops.js'
 
 export * from './semantic.js'
+export { reviewHtml } from './review.js'

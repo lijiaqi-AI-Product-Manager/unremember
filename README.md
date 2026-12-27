@@ -4,7 +4,7 @@
 
 **Remove a phrase from a local coding session, check what changed, and keep a way back.**
 
-[简体中文](https://github.com/lijiaqi-AI-Product-Manager/unremember/blob/main/README.zh-CN.md) · [2.0 release notes](https://github.com/lijiaqi-AI-Product-Manager/unremember/releases/tag/v2.0.0) · [Security model](https://github.com/lijiaqi-AI-Product-Manager/unremember/blob/main/SECURITY.md)
+[简体中文](https://github.com/lijiaqi-AI-Product-Manager/unremember/blob/main/README.zh-CN.md) · [2.1 release notes](https://github.com/lijiaqi-AI-Product-Manager/unremember/releases/tag/v2.1.0) · [Security model](https://github.com/lijiaqi-AI-Product-Manager/unremember/blob/main/SECURITY.md)
 
 [![CI](https://github.com/lijiaqi-AI-Product-Manager/unremember/actions/workflows/ci.yml/badge.svg)](https://github.com/lijiaqi-AI-Product-Manager/unremember/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/unremember.svg)](https://www.npmjs.com/package/unremember)
@@ -16,10 +16,10 @@ A prompt can reappear in an answer, an automatic summary, project memory or a ca
 
 Use Node.js 22.19+ on the 22.x line or Node.js 24+. Commands below use a fictional marker. Never put a real credential in shell history. If a credential has been exposed, rotate it separately.
 
-The command installs the versioned GitHub release directly. Check that `unremember --version` prints `2.0.0`. You can verify the archive against [SHA256SUMS](https://github.com/lijiaqi-AI-Product-Manager/unremember/releases/download/v2.0.0/SHA256SUMS) on the same release.
+The command installs the versioned GitHub release directly. Check that `unremember --version` prints `2.1.0`. You can verify the archive against [SHA256SUMS](https://github.com/lijiaqi-AI-Product-Manager/unremember/releases/download/v2.1.0/SHA256SUMS) on the same release.
 
 ```sh
-npm install --global --ignore-scripts https://github.com/lijiaqi-AI-Product-Manager/unremember/releases/download/v2.0.0/unremember-2.0.0.tgz
+npm install --global --ignore-scripts https://github.com/lijiaqi-AI-Product-Manager/unremember/releases/download/v2.1.0/unremember-2.1.0.tgz
 unremember --version
 unremember doctor
 unremember sessions
@@ -27,6 +27,22 @@ unremember plan last --text "demo-marker-7429" --scope span --stores session --n
 ```
 
 `last` selects the newest session in the current working directory. Use a full ID, an unambiguous prefix or a transcript path to select another session. `--cwd` and `--platform cc|dsh` narrow the search. `sessions` hides previews and paths unless explicitly requested in a local terminal.
+
+## Review multiple variants in 2.1
+
+Use a UTF-8 shell. For actual sensitive inputs, pass data from a protected source to stdin. The example values are fictional. Do not store real targets in shell history.
+
+```sh
+unremember sessions --limit 10 --since 2026-01-01
+printf '%s' '["demo-marker-7429","demo-marker-8142"]' | unremember plan last --stdin-json --scope span --stores session --no-save --html > review.html
+```
+
+Open the Chinese-language offline report locally. It omits original text, identifiers and paths. Read warnings in the terminal before deciding. `--stdin-json` accepts 1–100 strings, up to 64 KiB in total, for plan, pending and verify. Dates use UTC. If recent sessions tie, choose an ID and platform.
+
+- Inspect a saved plan first. Pass its `review` value back with `apply <id> --expect-review <value> --max-files 1 --max-ops 10 --yes` to bind automation to the inspected plan and a maximum amount of work. The fingerprint detects changes, not authorship. Keep the local state directory private.
+- `resume <id> --preview` leaves the pending request in place. Semantic preview also requires `--semantic --yes` and sends data to the configured provider. Exclude `--preview` only after authorizing changes.
+- Review `doctor` for retained plaintext and `purge-backups <id> --dry-run` or `purge-plans <id> --dry-run` before permanently deleting anything. A dry run is a point-in-time count. Repeat it if state changes.
+- The JSON error envelope keeps `code` and adds `reason` and `next` without raw exception details. Use `<command> --help` for syntax.
 
 ## Review, apply and undo
 

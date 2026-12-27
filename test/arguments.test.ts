@@ -32,3 +32,12 @@ it.each([
 it('cannot use a message id to sidestep a missing verification marker', async () => {
   await expect(readTarget(parseCommand(['verify', 'last']).values, true)).rejects.toThrow(/canary/)
 })
+
+it.each([
+  ['plan', 'last', '--scope', 'span', '--scope=turn'],
+  ['plan', 'last', '--stores=session', '--stores', 'all'],
+  ['apply', 'id', '--yes', '--yes'],
+  ['sessions', '--cwd= '],
+])('rejects ambiguous command inputs %j', (...args) => {
+  expect(() => parseCommand(args)).toThrow()
+})

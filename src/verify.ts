@@ -56,6 +56,7 @@ export type Verification = {
   matches: number
   errors: number
   unknown: number
+  coverage?: { mode: string; scanned: number; excluded: number }
   categories?: Record<string, { checked: number; matches: number; errors: number; unknown: number }>
 }
 
@@ -66,9 +67,10 @@ export async function checkSessionContent(session: SessionRef, canaries: string[
     const adapter = session.platform === 'claude-code' ? new ClaudeAdapter() : new DshAdapter()
     const { draft, hits } = await adapter.plan(session, { text: canaries }, { scope: 'span', stores: options.stores })
     const errors = draft.blockers.length
+    const checked = draft.coverage?.scanned ?? 0
     return {
-      mode: 'local', verdict: hits.length ? 'found' : errors ? 'inconclusive' : 'not-found',
-      checked: draft.coverage?.scanned ?? 0, matches: hits.length, errors, unknown: 0,
+      mode: 'local', verdict: hits.length ? 'found' : errors || !checked ? 'inconclusive' : 'not-found',
+      checked, coverage: draft.coverage, matches: hits.length, errors, unknown: 0,
     }
   }
 
@@ -112,6 +114,7 @@ export async function verifySession(session: SessionRef, canaries: string[], opt
   if (options.json) console.log(JSON.stringify({ schema: 'unremember.verify.v2', ...result }))
   else {
     const label = { found: '存在匹配', 'not-found': '本轮检查未发现匹配', inconclusive: '证据不足，无法判断' }[result.verdict]
+    if (result.coverage) console.log('范围 ' + result.coverage.mode + '，未纳入 ' + result.coverage.excluded + ' 项。结论只适用于本次扫描。')
     console.log(label + '。' + (result.mode === 'local' ? '文件 ' : '探针 ') + result.checked + '，命中 ' + result.matches + '，错误 ' + result.errors + '，未知 ' + result.unknown + '。')
   }
   return result.verdict === 'not-found' ? 0 : 1

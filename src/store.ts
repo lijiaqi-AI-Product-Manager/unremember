@@ -126,11 +126,13 @@ export class Store {
   listPlans(): string[] {
     const root = join(this.dir, 'plans')
     if (!existsSync(root)) return []
-    return readdirSync(root).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)).sort()
+    return readdirSync(root, { withFileTypes: true }).filter(f => f.isFile() && f.name.endsWith('.json'))
+      .map(f => f.name.slice(0, -5)).filter(safeSegment).sort()
   }
 
   purgePlan(id: string) {
-    rmSync(this.planFile(id), { force: true })
+    const release = this.lockWriter(id)
+    try { rmSync(this.planFile(id), { force: true }) } finally { release() }
   }
 
   backup(planId: string, paths: string[], now = Date.now(), after?: ReadonlyMap<string, string | null>, session?: SessionRef): BackupManifest {
@@ -171,6 +173,16 @@ export class Store {
       .sort((a, b) => a.createdAt - b.createdAt)
   }
 
+  backupSummary() {
+    const all = this.listBackups()
+    return {
+      total: all.length,
+      files: all.reduce((sum, b) => sum + b.files.length, 0),
+      plaintext: all.filter(b => !b.encrypted).length,
+      legacy: all.filter(b => b.files.some(f => f.sha256After === undefined)).length,
+    }
+  }
+
   purgeBackup(planId: string) {
     const release = this.lockWriter(planId)
     try {
@@ -188,7 +200,16 @@ export class Store {
   }
 
   /** A skill writes this while the session is still live; resume consumes it. */
+  lockPending(sessionId: string) {
+    return this.lockPlan('request-' + sha256(sessionId))
+  }
+
   savePending(request: PendingRequest, replace = false) {
+    const release = this.lockPending(request.sessionId)
+    try { this.writePending(request, replace) } finally { release() }
+  }
+
+  private writePending(request: PendingRequest, replace: boolean) {
     const file = this.pendingFile(request.sessionId)
     if (existsSync(file)) {
       const previous = this.loadPending(request.sessionId)
@@ -231,8 +252,36 @@ export class Store {
     if (JSON.stringify(this.loadPending(request.sessionId)) !== JSON.stringify(request)) throw new Error('待办已变更，请重新核对')
   }
 
+  completePending(request: PendingRequest, apply: () => void) {
+    const release = this.lockPending(request.sessionId)
+    try {
+      this.checkPending(request)
+      apply()
+      this.checkPending(request)
+      rmSync(this.pendingFile(request.sessionId), { force: true })
+    } finally { release() }
+  }
+
   removePending(sessionId: string) {
-    rmSync(this.pendingFile(sessionId), { force: true })
+    const release = this.lockPending(sessionId)
+    try { rmSync(this.pendingFile(sessionId), { force: true }) } finally { release() }
+  }
+
+  pendingSummary() {
+    const dir = join(this.dir, 'pending')
+    const summary = { total: 0, encrypted: 0, plaintext: 0, unknown: 0 }
+    if (!existsSync(dir)) return summary
+    for (const item of readdirSync(dir, { withFileTypes: true })) {
+      if (!item.isFile() || !item.name.endsWith('.json')) continue
+      summary.total++
+      try {
+        const doc = JSON.parse(readFileSync(join(dir, item.name), 'utf8'))
+        if (doc?.v === 2 && doc.encrypted === true && typeof doc.payload === 'string') summary.encrypted++
+        else if (doc?.v === 1 && doc.target) summary.plaintext++
+        else summary.unknown++
+      } catch { summary.unknown++ }
+    }
+    return summary
   }
 
   listPending(): PendingRequest[] {

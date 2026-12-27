@@ -90,3 +90,27 @@ it('does not write unencrypted data when a configured key file is empty', () => 
   expect(() => store.savePending(request)).toThrow(/为空/)
   expect(store.listPending()).toEqual([])
 })
+
+it('preview prevents writes and launch even with explicit yes', async () => {
+  const { session, file, store, request } = fixture()
+  store.savePending(request)
+  await expect(resumeSession(session, { store, preview: true, launch: true, yes: true })).rejects.toThrow(/预览/)
+  expect(await resumeSession(session, { store, preview: true, yes: true })).toBe(0)
+  expect(store.listPlans()).toEqual([])
+  expect(store.listBackups()).toEqual([])
+  expect(store.loadPending(session.sessionId)).toEqual(request)
+  expect(readFileSync(file, 'utf8')).toContain('marker')
+})
+
+it('serializes pending validation, apply and completion with cancel and replace', () => {
+  const { store, request } = fixture()
+  store.savePending(request)
+  store.completePending(request, () => {
+    expect(() => store.removePending(request.sessionId)).toThrow()
+    expect(() => store.savePending(request, true)).toThrow()
+  })
+  expect(store.loadPending(request.sessionId)).toBeUndefined()
+  store.savePending(request)
+  expect(() => store.completePending(request, () => { throw new Error('stop') })).toThrow(/stop/)
+  expect(store.loadPending(request.sessionId)).toEqual(request)
+})

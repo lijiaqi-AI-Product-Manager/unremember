@@ -1,6 +1,6 @@
 {
   "name": "unremember",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Preview, redact, verify and restore selected text in local Claude Code and dsh sessions. Offline by default.",
   "type": "module",
   "license": "MIT",

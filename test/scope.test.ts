@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { reviewHtml } from '../src/review.js'
+import { mkdirSync, utimesSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -64,7 +65,10 @@ it('includes shared copies only with explicit selection', async () => {
   expect(draft.warnings).toHaveLength(1)
 })
 it('will not assume a different working directory for last', () => {
-  const { dir } = basic()
+  const { dir, file, dshFile } = basic()
+  for (const path of [file, dshFile]) utimesSync(path, 1760000000, 1760000000)
+  expect(() => findSession('last', { cwd: dir })).toThrow(/platform/)
+  utimesSync(file, 1760000001, 1760000001)
   expect(() => findSession('last', { cwd: join(dir, 'empty') })).toThrow(/目录/)
   expect(findSession('last', { cwd: dir }).session.cwd).toBe(dir)
 })
@@ -190,4 +194,74 @@ it('recognizes equivalent working directory aliases without changing the selecte
   symlinkSync(dir, cwd, process.platform === 'win32' ? 'junction' : 'dir')
   expect(findSession('last', { cwd, platform: 'claude-code' }).session.file).toBe(file)
   expect(findSession('last', { cwd, platform: 'dsh' }).session.file).toBe(dshFile)
+})
+
+it('distinguishes log-only edits from shared-file exposure', async () => {
+  const { adapter, session, dir } = basic()
+  for (const stores of ['session', 'all'] as const) {
+    const { draft } = await adapter.plan(session, { text: ['token'] }, { stores })
+    const summary = planReport(buildPlan(new Store(dir), draft, { text: ['token'] }))
+    expect(summary.impact.sharedScope).toBe(stores === 'all')
+    expect(summary.impact.outsideSession > 0).toBe(stores === 'all')
+    expect(JSON.stringify(summary)).not.toContain('token')
+  }
+})
+
+it('never reflects free-form text into the offline preview', async () => {
+  const { adapter, session, dir } = basic()
+  const { draft } = await adapter.plan(session, { text: ['token'] })
+  const r = planReport(buildPlan(new Store(dir), draft, { text: ['token'] }))
+  const html = reviewHtml(r)
+  for (const s of [session.sessionId, r.id, dir, 'token', '<script>']) expect(html).not.toContain(s)
+  expect(html).toContain('未保存计划')
+  const sizes = { bytesBefore: 800, bytesAfter: 410, deletedFiles: 0 }
+  expect(reviewHtml({ ...r, sizes })).toContain('800 字节变为 410 字节')
+  expect(html).toContain('@media print')
+  expect(reviewHtml({ ...r, status: 'blocked' })).toContain('阻断原因')
+  expect(reviewHtml({ ...r, status: 'empty' })).toContain('没有动作')
+  expect(reviewHtml({ ...r, status: 'ready' }, true)).toContain('verify')
+  expect(html).toContain('会话日志')
+  const strange = { kind: '<script>', files: 1, operations: { 'private-name': 1 } }
+  expect(reviewHtml({ ...r, stores: [strange] })).not.toMatch(/private-name|<script>/)
+  expect(html).toContain('未纳入 1 个文件')
+  expect(html).toContain('Copyright (c) 2025 Hugeicons')
+  expect(reviewHtml({ ...r, coverage: null })).toContain('无法判断')
+  expect(reviewHtml({ ...r, platform: '<script>' as any }, true)).not.toContain('<script>')
+})
+
+it('summarizes retained requests even when the key is unavailable', () => {
+  const { dir, id } = basic()
+  const store = new Store(dir)
+  expect(store.pendingSummary().total).toBe(0)
+  vi.stubEnv('UNREMEMBER_ENCRYPTION_KEY', 'fixture-only')
+  store.savePending({ v: 1, createdAt: 1, sessionId: id, platform: 'dsh', target: { text: ['sensitive'] } })
+  vi.stubEnv('UNREMEMBER_ENCRYPTION_KEY', '')
+  writeFileSync(join(dir, 'pending', 'bad.json'), '{')
+  expect(store.pendingSummary()).toEqual({ total: 2, encrypted: 1, plaintext: 0, unknown: 1 })
+})
+
+it('reports plaintext backup retention independently of the current key', () => {
+  const { dir, file } = basic()
+  vi.stubEnv('UNREMEMBER_ENCRYPTION_KEY', '')
+  vi.stubEnv('UNREMEMBER_ENCRYPTION_KEY_FILE', '')
+  const store = new Store(dir)
+  store.backup('example', [file])
+  vi.stubEnv('UNREMEMBER_ENCRYPTION_KEY', 'later')
+  expect(store.backupSummary()).toEqual({ total: 1, files: 1, plaintext: 1, legacy: 1 })
+})
+
+it('prevents purge while another operation is writing', async () => {
+  const { adapter, session, dir } = basic()
+  const store = new Store(dir)
+  const { draft } = await adapter.plan(session, { text: ['token'] })
+  const plan = buildPlan(store, draft, { text: ['token'] })
+  store.savePlan(plan)
+  mkdirSync(join(dir, 'plans', 'folder.json'))
+  const release = store.lockWriter('other')
+  try {
+    expect(() => store.purgePlan(plan.id)).toThrow()
+    expect(store.listPlans()).toEqual([plan.id])
+  } finally { release() }
+  store.purgePlan(plan.id)
+  expect(store.listPlans()).toEqual([])
 })
