@@ -1,0 +1,39 @@
+import type { planReport } from './report.js'
+
+type Summary = ReturnType<typeof planReport>
+const count = (n: unknown) => Number.isSafeInteger(n) && Number(n) >= 0 ? String(n) : '—'
+
+const style = `
+*{box-sizing:border-box}
+body{margin:0;color:#112e37;background:#f5f9f9;font:16px/1.7 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:960px;margin:auto;padding:clamp(16px,5vw,54px)}
+header,footer{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header{font-size:21px;font-weight:700;letter-spacing:-.6px}
+header span{margin-left:auto;font-size:14px;color:#49656b;font-weight:500}
+h1{font-size:clamp(30px,5vw,48px);line-height:1.25;letter-spacing:-.04em;margin:48px 0 12px}
+p{margin:0;color:#49656b}
+section{padding:clamp(16px,4vw,36px);border-radius:20px;background:white;margin-top:32px;border:1px solid #dae7e7}
+h2{font-size:20px;margin:0 0 18px}
+dl{margin:0;display:grid;grid-template-columns:repeat(4,1fr);gap:18px}
+dt{color:#49656b;font-size:15px}
+dd{font-size:32px;line-height:1.4;margin:0;font-weight:650;font-variant-numeric:tabular-nums}
+footer{margin-top:32px;font-size:14px;color:#49656b}
+@media(max-width:600px){dl{grid-template-columns:1fr 1fr}h1{margin-top:32px}}
+`
+
+/** Construct from an allowlist. Even a malformed saved plan must not interpolate free text. */
+export function reviewHtml(r: Summary, saved = false) {
+  const title = r.status === 'blocked' ? '暂时不能执行' : r.status === 'empty' ? '没有需要修改的内容'
+    : r.status === 'ready' ? '预检通过，尚未执行' : '先核对改动范围'
+  const label = r.platform === 'claude-code' ? 'Claude Code' : r.platform === 'dsh' ? 'dsh' : '本地'
+  const metrics = [['涉及文件', r.total.files], ['计划操作', r.total.operations], ['提醒', r.total.warnings], ['阻断项', r.total.blockers]] as const
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>${title} · unremember</title>
+<style>${style}</style></head><body><main>
+<header>unremember <span>${label} · 本地预览</span></header>
+<h1>${title}</h1><p>${saved ? '计划已保存在本机' : '本次未保存计划'}。本报告只显示统计，生成时没有改写会话。</p>
+<section><h2>改动摘要</h2><dl>${metrics.map(([k, n]) => `<div><dt>${k}</dt><dd>${count(n)}</dd></div>`).join('')}</dl></section>
+<footer>不含原文、路径或标识。只适用于本次检查的本地副本。</footer>
+</main></body></html>`
+}

@@ -1,3 +1,4 @@
+import { reviewHtml } from '../src/review.js'
 import { mkdirSync, utimesSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -204,4 +205,14 @@ it('distinguishes log-only edits from shared-file exposure', async () => {
     expect(summary.impact.outsideSession > 0).toBe(stores === 'all')
     expect(JSON.stringify(summary)).not.toContain('token')
   }
+})
+
+it('never reflects free-form text into the offline preview', async () => {
+  const { adapter, session, dir } = basic()
+  const { draft } = await adapter.plan(session, { text: ['token'] })
+  const r = planReport(buildPlan(new Store(dir), draft, { text: ['token'] }))
+  const html = reviewHtml(r)
+  for (const s of [session.sessionId, r.id, dir, 'token', '<script>']) expect(html).not.toContain(s)
+  expect(html).toContain('未保存计划')
+  expect(reviewHtml({ ...r, platform: '<script>' as any }, true)).not.toContain('<script>')
 })

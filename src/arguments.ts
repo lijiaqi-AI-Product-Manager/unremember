@@ -10,9 +10,9 @@ const commands: Record<string, [number, string]> = {
   pending: [1, plan],
   requests: [0, ''],
   cancel: [1, 'yes'],
-  plan: [1, plan + ' no-save show-paths'],
+  plan: [1, plan + ' no-save show-paths html'],
   plans: [0, ''],
-  inspect: [1, 'show-paths max-files max-ops'],
+  inspect: [1, 'show-paths max-files max-ops html'],
   apply: [1, 'yes show-paths max-files max-ops expect-review'],
   verify: [1, choose + ' canary stdin stdin-json probes timeout-ms agent semantic yes stores'],
   resume: [1, choose + ' yes semantic launch'],
@@ -38,6 +38,7 @@ export function parseCommand(argv: string[]) {
       semantic: { type: 'boolean' }, json: { type: 'boolean' }, stdin: { type: 'boolean' },
       'stdin-json': { type: 'boolean' },
       'show-preview': { type: 'boolean' }, 'show-paths': { type: 'boolean' },
+      html: { type: 'boolean' },
       'dry-run': { type: 'boolean' },
       'no-save': { type: 'boolean' }, 'allow-legacy': { type: 'boolean' },
       yes: { type: 'boolean' }, agent: { type: 'boolean' }, all: { type: 'boolean' },
@@ -62,6 +63,7 @@ export function parseCommand(argv: string[]) {
     } else if (positionals.length !== arity + 1 || (arity && !query.trim())) throw new Error('缺少参数或有多余参数，请查看 --help')
     const allowed = new Set(['json', ...flags.split(' ')])
     for (const flag of Object.keys(values)) if (!allowed.has(flag)) throw new Error('此命令不接受 --' + flag)
+    if (values.html && (values.json || values['show-paths'])) throw new Error('HTML 报告不能与 --json 或 --show-paths 同用')
     if (values.json && (values['show-preview'] || values['show-paths'])) throw new Error('JSON 报告不支持显示正文或路径')
   }
   let platform: Platform | undefined

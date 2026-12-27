@@ -4,6 +4,7 @@ import { applyPlan, inspectPlan, rollbackPlan } from './apply.js'
 import { parseCommand, readTarget } from './arguments.js'
 import { sha256 } from './fsx.js'
 import { buildPlan, formatPlan } from './plan.js'
+import { reviewHtml } from './review.js'
 import { formatReport, planReport } from './report.js'
 import { findSession, listSessions } from './sessions.js'
 import { Store } from './store.js'
@@ -20,9 +21,9 @@ const USAGE = [
   '建议先查会话，再预演，最后执行。所有命令均支持 --json。',
   '  unremember doctor [--show-paths]',
   '  unremember sessions [--platform cc|dsh] [--cwd <目录>] [--since YYYY-MM-DD] [--limit N] [--show-preview] [--show-paths]',
-  '  unremember plan <会话> --stdin [--scope span|turn] [--stores session|related|all] [--no-save]',
+  '  unremember plan <会话> --stdin [--scope span|turn] [--stores session|related|all] [--no-save] [--html]',
   '  unremember plans',
-  '  unremember inspect <计划> [--show-paths] [--max-files N] [--max-ops N]',
+  '  unremember inspect <计划> [--html|--show-paths] [--max-files N] [--max-ops N]',
   '  unremember apply <计划> [--yes] [--expect-review <指纹>] [--max-files N] [--max-ops N]',
   '  unremember verify <会话> --stdin [--stores session|related|all]',
   '  unremember verify <会话> --canary <虚构标记> --agent --yes [--probes 1..20] [--timeout-ms 1..600000] [--semantic]',
@@ -117,7 +118,8 @@ async function main(argv: string[]) {
       const report = planReport(plan)
       const saved = !v['no-save']
       if (saved) store.savePlan(plan)
-      print({ ...report, saved, hits: hits.length }, () => [
+      if (v.html) console.log(reviewHtml(report, saved))
+      else print({ ...report, saved, hits: hits.length }, () => [
         reportText(plan, report), saved ? '计划已保存，执行前可运行 unremember inspect ' + plan.id : '本次预演没有保存计划',
       ].join('\n'))
       return report.status === 'blocked' ? 1 : 0
@@ -141,7 +143,8 @@ async function main(argv: string[]) {
         return 0
       }
       const report = inspectPlan(plan, store)
-      print({ ...report, review }, () => reportText(plan, report) + '\n审批指纹 ' + review + (command === 'apply' ? '\n尚未执行，确认请加 --yes' : ''))
+      if (v.html) console.log(reviewHtml(report, true))
+      else print({ ...report, review }, () => reportText(plan, report) + '\n审批指纹 ' + review + (command === 'apply' ? '\n尚未执行，确认请加 --yes' : ''))
       return command === 'inspect' && report.status === 'ready' ? 0 : 1
     }
     case 'verify': {
