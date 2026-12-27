@@ -23,9 +23,9 @@ const commands: Record<string, [number, string]> = {
 }
 
 export function parseCommand(argv: string[]) {
-  const { values, positionals } = parseArgs({
+  const { values, positionals, tokens } = parseArgs({
     args: argv,
-    allowPositionals: true,
+    allowPositionals: true, tokens: true,
     options: {
       platform: { type: 'string' }, cwd: { type: 'string' },
       text: { type: 'string', multiple: true }, message: { type: 'string', multiple: true },
@@ -40,6 +40,13 @@ export function parseCommand(argv: string[]) {
       help: { type: 'boolean', short: 'h' },
     },
   })
+  const seen = new Set<string>()
+  for (const token of tokens) {
+    if (token.kind !== 'option' || ['text', 'message', 'canary'].includes(token.name)) continue
+    if (seen.has(token.name)) throw new Error('选项 --' + token.name + ' 只能指定一次')
+    seen.add(token.name)
+  }
+  if (values.cwd !== undefined && !values.cwd.trim()) throw new Error('--cwd 需要明确的目录')
   const [command = '', query = ''] = positionals
   if (!values.version && !values.help && command) {
     if (!Object.hasOwn(commands, command)) throw new Error('未知命令，请查看 --help')
