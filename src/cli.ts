@@ -193,10 +193,26 @@ async function main(argv: string[]) {
   }
 }
 
+export function recovery(error: unknown) {
+  const message = error instanceof Error ? error.message : ''
+  for (const [pattern, reason, next] of [
+    [/找不到指定会话|多个会话|多个平台|当前目录没有会话/, 'session_selection', 'sessions'],
+    [/找不到计划/, 'plan_missing', 'plans'],
+    [/找不到备份/, 'backup_missing', 'backups'],
+    [/备份，请检查/, 'already_backed_up', 'backups'],
+    [/超出 --max-|审批指纹/, 'approval_mismatch', 'inspect'],
+    [/出计划后被改过|重新生成计划/, 'plan_stale', 'plan'],
+    [/会话正在运行|会话是否在运行/, 'session_busy', 'close_session'],
+    [/语义定位将发送|探针可能产生/, 'consent_required', 'review_network_use'],
+    [/标准输入|目标文本|--stdin/, 'invalid_input', 'check_input'],
+  ] as const) if (pattern.test(message)) return { reason, next }
+  return { reason: 'request_failed', next: 'help' }
+}
+
 try {
   process.exitCode = await main(process.argv.slice(2))
 } catch (error) {
-  if (process.argv.includes('--json')) console.log(JSON.stringify({ schema: 'unremember.error.v2', status: 'error', code: 'request_failed' }))
+  if (process.argv.includes('--json')) console.log(JSON.stringify({ schema: 'unremember.error.v2', status: 'error', code: 'request_failed', ...recovery(error) }))
   else console.error(display(error instanceof Error ? error.message : '执行失败'))
   process.exitCode = 1
 }

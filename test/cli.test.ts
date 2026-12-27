@@ -148,3 +148,10 @@ it('binds approval to the complete reviewed plan', () => {
   expect(readFileSync(file, 'utf8')).toBe(original)
   expect(cli(['apply', id, '--expect-review', review, '--yes']).status).toBe('applied')
 }, 25_000)
+
+it('returns actionable machine errors without raw exceptions', () => {
+  const { cli } = fixture()
+  expect(cli(['inspect', 'missing'], 1)).toMatchObject({ reason: 'plan_missing', next: 'plans' })
+  expect(cli(['verify', 'missing', '--stdin'], 1)).toMatchObject({ reason: 'session_selection', next: 'sessions' })
+  expect(cli(['plan', 'sample', '--stdin-json'], 1)).toMatchObject({ reason: 'invalid_input' })
+}, 20_000)
