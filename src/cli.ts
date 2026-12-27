@@ -69,17 +69,19 @@ async function main(argv: string[]) {
   }
   switch (command) {
     case 'doctor': {
+      const retained = store.backupSummary()
       const info = {
         schema: 'unremember.doctor.v2', version: VERSION, node: process.version, platform: process.platform,
         semanticConfigured: !!semanticConfig(), encryptionConfigured: !!(process.env.UNREMEMBER_ENCRYPTION_KEY?.trim() || process.env.UNREMEMBER_ENCRYPTION_KEY_FILE?.trim()),
         pending: store.pendingSummary(),
-        plans: store.listPlans().length, backups: store.listBackups().length,
+        plans: store.listPlans().length, backups: retained.total, retained,
       }
       print(info, () => [
         'unremember ' + VERSION + ' · ' + info.node + ' · ' + process.platform,
         '语义服务 ' + (info.semanticConfigured ? '已配置' : '关闭') + '，备份加密 ' + (info.encryptionConfigured ? '已配置' : '关闭'),
         '待办 ' + info.pending.total + '，明文 ' + info.pending.plaintext + '，加密标记 ' + info.pending.encrypted + '，未知 ' + info.pending.unknown,
         '计划 ' + info.plans + '，备份 ' + info.backups,
+        '备份共含 ' + retained.files + ' 份文件副本，未加密备份 ' + retained.plaintext + '，缺少写后记录的备份 ' + retained.legacy,
         ...(v['show-paths'] ? [store.dir, claudeConfigDir(), dshHome()].map(display) : []),
       ].join('\n'))
       return 0

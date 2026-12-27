@@ -171,6 +171,16 @@ export class Store {
       .sort((a, b) => a.createdAt - b.createdAt)
   }
 
+  backupSummary() {
+    const all = this.listBackups()
+    return {
+      total: all.length,
+      files: all.reduce((sum, b) => sum + b.files.length, 0),
+      plaintext: all.filter(b => !b.encrypted).length,
+      legacy: all.filter(b => b.files.some(f => f.sha256After === undefined)).length,
+    }
+  }
+
   purgeBackup(planId: string) {
     const release = this.lockWriter(planId)
     try {

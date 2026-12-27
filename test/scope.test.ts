@@ -239,3 +239,13 @@ it('summarizes retained requests even when the key is unavailable', () => {
   writeFileSync(join(dir, 'pending', 'bad.json'), '{')
   expect(store.pendingSummary()).toEqual({ total: 2, encrypted: 1, plaintext: 0, unknown: 1 })
 })
+
+it('reports plaintext backup retention independently of the current key', () => {
+  const { dir, file } = basic()
+  vi.stubEnv('UNREMEMBER_ENCRYPTION_KEY', '')
+  vi.stubEnv('UNREMEMBER_ENCRYPTION_KEY_FILE', '')
+  const store = new Store(dir)
+  store.backup('example', [file])
+  vi.stubEnv('UNREMEMBER_ENCRYPTION_KEY', 'later')
+  expect(store.backupSummary()).toEqual({ total: 1, files: 1, plaintext: 1, legacy: 1 })
+})
