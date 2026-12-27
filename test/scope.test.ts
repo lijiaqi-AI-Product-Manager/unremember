@@ -194,3 +194,14 @@ it('recognizes equivalent working directory aliases without changing the selecte
   expect(findSession('last', { cwd, platform: 'claude-code' }).session.file).toBe(file)
   expect(findSession('last', { cwd, platform: 'dsh' }).session.file).toBe(dshFile)
 })
+
+it('distinguishes log-only edits from shared-file exposure', async () => {
+  const { adapter, session, dir } = basic()
+  for (const stores of ['session', 'all'] as const) {
+    const { draft } = await adapter.plan(session, { text: ['token'] }, { stores })
+    const summary = planReport(buildPlan(new Store(dir), draft, { text: ['token'] }))
+    expect(summary.impact.sharedScope).toBe(stores === 'all')
+    expect(summary.impact.outsideSession > 0).toBe(stores === 'all')
+    expect(JSON.stringify(summary)).not.toContain('token')
+  }
+})
