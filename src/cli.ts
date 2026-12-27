@@ -30,8 +30,8 @@ const USAGE = [
   '  unremember requests | cancel <会话id> --yes',
   '  unremember resume <会话> [--yes] [--semantic] [--launch]',
   '  unremember backups | rollback <计划> [--yes] [--allow-legacy]',
-  '  unremember purge-plans <计划或 --all> --yes',
-  '  unremember purge-backups <计划或 --all> --yes',
+  '  unremember purge-plans <计划或 --all> --dry-run|--yes',
+  '  unremember purge-backups <计划或 --all> --dry-run|--yes',
   '',
   '会话可用 id、唯一前缀、日志路径或当前目录下的 last。计划和待办也支持重复的 --text、--message。',
   '默认 scope 为 turn，stores 为 related。--stores all 还会纳入共享缓存及附件。',
@@ -175,9 +175,17 @@ async function main(argv: string[]) {
     case 'purge-plans':
     case 'purge-backups': {
       const plans = command === 'purge-plans'
-      const all = plans ? store.listPlans() : store.listBackups().map(m => m.planId)
+      const backups = plans ? [] : store.listBackups()
+      const all = plans ? store.listPlans() : backups.map(m => m.planId)
       const ids = v.all ? all : all.filter(id => id === query)
       if (!v.all && !ids.length) throw new Error('找不到对应记录')
+      if (v['dry-run']) {
+        const selected = new Set(ids)
+        const files = plans ? ids.length : backups.reduce((n, m) => n + (selected.has(m.planId) ? m.files.length : 0), 0)
+        print({ schema: 'unremember.purge-preview.v1', records: ids.length, files, purged: 0, type: plans ? 'plans' : 'backups' },
+          '预览，共 ' + ids.length + ' 条记录，涉及 ' + files + ' 个文件。' + (plans ? '不删除备份。' : '删除备份后无法依靠它恢复。'))
+        return 0
+      }
       if (!v.yes) throw new Error('将永久删除 ' + ids.length + ' 条记录，请加 --yes 确认')
       for (const id of ids) {
         if (plans) store.purgePlan(id)

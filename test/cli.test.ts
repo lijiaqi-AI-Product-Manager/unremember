@@ -155,3 +155,14 @@ it('returns actionable machine errors without raw exceptions', () => {
   expect(cli(['verify', 'missing', '--stdin'], 1)).toMatchObject({ reason: 'session_selection', next: 'sessions' })
   expect(cli(['plan', 'sample', '--stdin-json'], 1)).toMatchObject({ reason: 'invalid_input' })
 }, 20_000)
+
+it('previews permanent deletion without mutating plans or backups', () => {
+  const { cli } = fixture()
+  const { id } = cli(['plan', 'sample', '--stdin', '--scope=span'])
+  cli(['apply', id, '--yes'])
+  for (const type of ['plans', 'backups']) {
+    expect(cli(['purge-' + type, '--all', '--dry-run'])).toMatchObject({ purged: 0, records: 1, files: 1 })
+    expect(cli(['purge-' + type, id, '--dry-run', '--yes'], 1).status).toBe('error')
+    expect(cli([type])).toHaveLength(1)
+  }
+}, 30_000)

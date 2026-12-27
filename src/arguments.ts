@@ -18,8 +18,8 @@ const commands: Record<string, [number, string]> = {
   resume: [1, choose + ' yes semantic launch'],
   rollback: [1, 'yes allow-legacy'],
   backups: [0, ''],
-  'purge-plans': [-1, 'yes all'],
-  'purge-backups': [-1, 'yes all'],
+  'purge-plans': [-1, 'yes all dry-run'],
+  'purge-backups': [-1, 'yes all dry-run'],
 }
 
 export function parseCommand(argv: string[]) {
@@ -38,6 +38,7 @@ export function parseCommand(argv: string[]) {
       semantic: { type: 'boolean' }, json: { type: 'boolean' }, stdin: { type: 'boolean' },
       'stdin-json': { type: 'boolean' },
       'show-preview': { type: 'boolean' }, 'show-paths': { type: 'boolean' },
+      'dry-run': { type: 'boolean' },
       'no-save': { type: 'boolean' }, 'allow-legacy': { type: 'boolean' },
       yes: { type: 'boolean' }, agent: { type: 'boolean' }, all: { type: 'boolean' },
       launch: { type: 'boolean' }, version: { type: 'boolean', short: 'v' },
@@ -56,6 +57,7 @@ export function parseCommand(argv: string[]) {
     if (!Object.hasOwn(commands, command)) throw new Error('未知命令，请查看 --help')
     const [arity, flags] = commands[command]!
     if (arity === -1) {
+      if (values['dry-run'] && values.yes) throw new Error('预览不能与 --yes 同时使用')
       if (positionals.length > 2 || !!query === !!values.all) throw new Error('指定一个计划 id，或用 --all 明确选择全部')
     } else if (positionals.length !== arity + 1 || (arity && !query.trim())) throw new Error('缺少参数或有多余参数，请查看 --help')
     const allowed = new Set(['json', ...flags.split(' ')])
