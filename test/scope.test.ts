@@ -228,3 +228,14 @@ it('never reflects free-form text into the offline preview', async () => {
   expect(reviewHtml({ ...r, coverage: null })).toContain('无法判断')
   expect(reviewHtml({ ...r, platform: '<script>' as any }, true)).not.toContain('<script>')
 })
+
+it('summarizes retained requests even when the key is unavailable', () => {
+  const { dir, id } = basic()
+  const store = new Store(dir)
+  expect(store.pendingSummary().total).toBe(0)
+  vi.stubEnv('UNREMEMBER_ENCRYPTION_KEY', 'fixture-only')
+  store.savePending({ v: 1, createdAt: 1, sessionId: id, platform: 'dsh', target: { text: ['sensitive'] } })
+  vi.stubEnv('UNREMEMBER_ENCRYPTION_KEY', '')
+  writeFileSync(join(dir, 'pending', 'bad.json'), '{')
+  expect(store.pendingSummary()).toEqual({ total: 2, encrypted: 1, plaintext: 0, unknown: 1 })
+})

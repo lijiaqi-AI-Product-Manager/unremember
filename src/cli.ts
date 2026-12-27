@@ -72,11 +72,13 @@ async function main(argv: string[]) {
       const info = {
         schema: 'unremember.doctor.v2', version: VERSION, node: process.version, platform: process.platform,
         semanticConfigured: !!semanticConfig(), encryptionConfigured: !!(process.env.UNREMEMBER_ENCRYPTION_KEY?.trim() || process.env.UNREMEMBER_ENCRYPTION_KEY_FILE?.trim()),
+        pending: store.pendingSummary(),
         plans: store.listPlans().length, backups: store.listBackups().length,
       }
       print(info, () => [
         'unremember ' + VERSION + ' · ' + info.node + ' · ' + process.platform,
         '语义服务 ' + (info.semanticConfigured ? '已配置' : '关闭') + '，备份加密 ' + (info.encryptionConfigured ? '已配置' : '关闭'),
+        '待办 ' + info.pending.total + '，明文 ' + info.pending.plaintext + '，加密标记 ' + info.pending.encrypted + '，未知 ' + info.pending.unknown,
         '计划 ' + info.plans + '，备份 ' + info.backups,
         ...(v['show-paths'] ? [store.dir, claudeConfigDir(), dshHome()].map(display) : []),
       ].join('\n'))

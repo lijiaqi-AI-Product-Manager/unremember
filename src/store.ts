@@ -235,6 +235,23 @@ export class Store {
     rmSync(this.pendingFile(sessionId), { force: true })
   }
 
+  pendingSummary() {
+    const dir = join(this.dir, 'pending')
+    const summary = { total: 0, encrypted: 0, plaintext: 0, unknown: 0 }
+    if (!existsSync(dir)) return summary
+    for (const item of readdirSync(dir, { withFileTypes: true })) {
+      if (!item.isFile() || !item.name.endsWith('.json')) continue
+      summary.total++
+      try {
+        const doc = JSON.parse(readFileSync(join(dir, item.name), 'utf8'))
+        if (doc?.v === 2 && doc.encrypted === true && typeof doc.payload === 'string') summary.encrypted++
+        else if (doc?.v === 1 && doc.target) summary.plaintext++
+        else summary.unknown++
+      } catch { summary.unknown++ }
+    }
+    return summary
+  }
+
   listPending(): PendingRequest[] {
     const dir = join(this.dir, 'pending')
     if (!existsSync(dir)) return []
