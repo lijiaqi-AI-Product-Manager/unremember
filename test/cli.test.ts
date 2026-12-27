@@ -120,3 +120,10 @@ it('does not guess which of two equally recent sessions the user intended', () =
   expect(cli(['plan', 'last', '--stdin'], 1).status).toBe('error')
   expect(cli(['plan', 'another', '--stdin', '--no-save']).hits).toBeGreaterThan(0)
 }, 20_000)
+
+it('names the scope of a local verification and counts excluded stores', () => {
+  const { cli } = fixture()
+  const result = cli(['verify', 'sample', '--stdin', '--stores=session'], 0, 'absent')
+  expect(result.coverage).toMatchObject({ mode: 'session', scanned: result.checked, excluded: expect.any(Number) })
+  expect(result.checked).toBeGreaterThan(0)
+}, 12_000)
