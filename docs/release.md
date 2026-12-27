@@ -1,18 +1,12 @@
-## unremember 2.0.0
+## unremember 2.1.0
 
-Preview how many files change, apply a reviewed plan, then check the selected local stores again. The default verification path runs offline. No live account is needed for the bundled smoke test.
+Try `unremember sessions --limit 10`. Pipe a fictional marker to `unremember plan last --stdin --scope span --stores session --no-save --html > review.html` in a UTF-8 shell. The offline report shows counts and next steps. It does not change the session.
 
-### Changes that affect existing scripts
+- Inspect file and operation counts, pass optional approval limits and a review fingerprint, and verify the selected coverage.
+- Use `--stdin-json` for multiple variants, `resume --preview` for a pending handoff and `--dry-run` before purging backups or plans.
+- Old plans remain readable. Repeated scalar flags and tied session timestamps now require an explicit selection. Semantic features and agent probes remain opt-in.
+- Requires Node 22.19+ on the 22.x line or Node 24+. Verify the attached archive against SHA256SUMS.
 
-- Use `inspect <id>` for a read-only rehearsal. `plan --json` now returns a count-only report. Add `--no-save` to avoid creating a plan file.
-- Supply one literal through `--stdin`. Select `--stores session` for transcripts only. The default `related` excludes global paste caches, shared storage caches and attachments. Use `all` only after reviewing the scope.
-- `verify` scans local content. Agent probes require `--agent --yes` and a synthetic marker. The runner reports errors and inconclusive answers without displaying responses.
-- `rollback <id>` previews the recovery. Add `--yes` to restore. A legacy backup without tracked changes also requires `--allow-legacy`. Purging every record requires `--all --yes`.
-- `resume` preserves the pending scope. Use `--launch` only when you want an interactive restart. Custom shell templates have been replaced by `CLAUDE_BIN`, `DSH_BIN` and `DSH_PROFILE`.
-- Supported runtimes are Node.js 22.19 or later on the 22.x line, and Node.js 24 or later. Recreate pending 1.x plans from the original request before applying them.
+### 中文
 
-### Integrity and recovery
-
-The release includes an npm tarball, a CycloneDX dependency inventory and SHA-256 checksums. The installed tarball runs a synthetic compressed-session round trip. Each edited file is checked before replacement. Recovery verifies every selected copy and refuses to overwrite later changes. Keep independent backups for important data. A local content check cannot establish what a remote service retained.
-
-[Usage and migration](https://github.com/lijiaqi-AI-Product-Manager/unremember/blob/v2.0.0/README.md) · [Security model](https://github.com/lijiaqi-AI-Product-Manager/unremember/blob/v2.0.0/SECURITY.md)
+新增多目标输入、离线预览、审批指纹、操作上限、留存检查和清理预演。请在本机核对范围。验证结论仅适用于本次扫描，不覆盖独立副本或远端记录。[使用指南](https://github.com/lijiaqi-AI-Product-Manager/unremember/blob/v2.1.0/README.zh-CN.md)

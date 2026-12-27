@@ -1,6 +1,6 @@
 # unremember 中文指南
 
-[English](https://github.com/lijiaqi-AI-Product-Manager/unremember/blob/main/README.md) · [2.0.0 发布记录](https://github.com/lijiaqi-AI-Product-Manager/unremember/releases/tag/v2.0.0)
+[English](https://github.com/lijiaqi-AI-Product-Manager/unremember/blob/main/README.md) · [2.1.0 发布记录](https://github.com/lijiaqi-AI-Product-Manager/unremember/releases/tag/v2.1.0)
 
 在本机查找 Claude Code 或 dsh v4 会话里的指定文字，预览会影响的文件，备份后修改，并重新检查当前内容。默认离线，不需要模型账号。已经传到服务端的记录、其他设备与独立备份不在处理范围内。
 
@@ -8,10 +8,10 @@
 
 需要 Node.js 22.19 及以上的 22.x 版本，或 24 及以上版本。以下示例使用虚构标记。真实凭据若曾经泄露，请另行轮换。
 
-下面的命令直接安装 GitHub 正式版。安装后确认 `unremember --version` 显示 `2.0.0`。如需校验安装包，可对照同一版本的 [SHA256SUMS](https://github.com/lijiaqi-AI-Product-Manager/unremember/releases/download/v2.0.0/SHA256SUMS)。
+下面的命令直接安装 GitHub 正式版。安装后确认 `unremember --version` 显示 `2.1.0`。如需校验安装包，可对照同一版本的 [SHA256SUMS](https://github.com/lijiaqi-AI-Product-Manager/unremember/releases/download/v2.1.0/SHA256SUMS)。
 
 ```sh
-npm install --global --ignore-scripts https://github.com/lijiaqi-AI-Product-Manager/unremember/releases/download/v2.0.0/unremember-2.0.0.tgz
+npm install --global --ignore-scripts https://github.com/lijiaqi-AI-Product-Manager/unremember/releases/download/v2.1.0/unremember-2.1.0.tgz
 unremember --version
 unremember doctor
 unremember sessions
@@ -19,6 +19,21 @@ unremember plan last --text "demo-marker-7429" --scope span --stores session --n
 ```
 
 `last` 只选当前目录最近的会话。可以改用完整 ID、唯一前缀或日志路径。跨平台同名时加 `--platform cc` 或 `--platform dsh`。`--cwd` 可指定工作目录。会话列表默认隐藏正文与路径。
+
+## 2.1 多目标预演
+
+在 PowerShell 7 中演练下面的虚构样本。真实目标请从受保护的来源通过管道传入，避免留在命令历史。
+
+```powershell
+unremember sessions --limit 10 --since 2026-01-01
+'["demo-marker-7429","demo-marker-8142"]' | unremember plan last --stdin-json --stores session --scope span --no-save --html > review.html
+```
+
+直接打开报告查看范围和影响。报告隐藏正文、路径及标识，具体提醒仍需回到本机终端核查。按 UTC 日期筛选会话，时间相同时请指定平台与 ID。plan、pending 和 verify 可用 --stdin-json 输入 1 至 100 个字符串，合计最多 64 KiB。
+
+1. inspect 输出审批指纹。自动化可用 `apply <计划> --expect-review <指纹> --max-files 1 --max-ops 10 --yes` 限制文件数和操作数。指纹用于核对内容变化，不能证明来源可信。
+2. `resume <会话> --preview` 保留待办且不执行。语义预览还须明确提供 `--semantic --yes`，会向配置的服务发送内容。要执行需另行确认并去掉 --preview。
+3. 用 doctor 查看明文留存情况，用 `purge-backups <计划> --dry-run` 或 `purge-plans <计划> --dry-run` 预览影响。状态变化后重新核对，永久清理会失去相应恢复能力。
 
 ## 看清楚会改动什么
 
